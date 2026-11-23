@@ -34,7 +34,8 @@ final class DemoPhotographerCamera: PhotographerCamera {
                     if self.streaming { previewSink(header, jpeg) }
                 }
                 if self.poseSampling {
-                    poseSink(PoseSample(time: ProcessInfo.processInfo.systemUptime, persons: [DemoArt.person(for: pose)]))
+                    let now = ProcessInfo.processInfo.systemUptime
+                    poseSink(PoseSample(time: now, persons: [DemoArt.person(for: pose)], roll: RollSample(roll: pose.roll, time: now)))
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }

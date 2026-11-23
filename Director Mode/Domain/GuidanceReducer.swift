@@ -120,6 +120,8 @@ struct GuidanceReducer: Sendable {
         var allMatched = false
         var aimAxis: AimAxis?
         var sequence: UInt64 = 0
+        /// Last aligned target geometry, kept as a dimmed guide while evidence is missing (§14.4).
+        var lastLiveFrame: FrameTransform?
     }
 
     func initialState() -> State { State() }
@@ -154,7 +156,8 @@ struct GuidanceReducer: Sendable {
 
         if issue == nil, let anchor = m.anchor {
             for dim in dims {
-                let was = s.inBand[dim] ?? false
+                // A completed step keeps the wider leave band, even after a brief tracking dropout.
+                let was = (s.inBand[dim] ?? false) || s.completed.contains(dim)
                 var inBand = false
                 var errorValue = 0.0
                 switch dim {
@@ -231,6 +234,8 @@ struct GuidanceReducer: Sendable {
         }
 
         statuses = statuses.map { var st = $0; st.completed = s.completed.contains($0.dimension); return st }
+        let alignedFrame = issue == nil ? liveFrame(measurement: m, roll: currentRoll) : nil
+        if let alignedFrame { s.lastLiveFrame = alignedFrame }
         let active = s.allMatched ? nil : dims.first(where: { !s.completed.contains($0) })
 
         let snapshot = GuidanceSnapshot(
@@ -247,7 +252,7 @@ struct GuidanceReducer: Sendable {
             aimDirection: aimDirection,
             rotateDegrees: rotateResidual,
             stepCloser: stepCloser,
-            liveFrame: issue == nil ? liveFrame(measurement: m, roll: currentRoll) : nil,
+            liveFrame: alignedFrame ?? s.lastLiveFrame,
             imageSize: size,
             frameTime: m.frameTime
         )

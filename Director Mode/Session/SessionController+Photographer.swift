@@ -14,7 +14,8 @@ extension SessionController {
                 interruption: { [weak self] interrupted in Task { @MainActor in self?.cameraInterrupted = interrupted } }
             )
             capabilities = camera.capabilities
-            if let id = camera.capabilities?.configurationID { cameraConfigurationID = id }
+            // Keep the zoomed configuration's ID across a restart; only the 1× configuration has the cached ID.
+            if !zoomTwoX, let id = camera.capabilities?.configurationID { cameraConfigurationID = id }
             camera.setPoseSampling(state.activeInstruction != nil)
         } catch let error as CameraError {
             cameraError = error
@@ -25,6 +26,7 @@ extension SessionController {
 
     var shutterDisabledReason: String? {
         if cameraError != nil { return "Camera unavailable" }
+        if zoomInFlight { return "Zooming…" }
         if cameraInterrupted { return "Camera paused" }
         if !linkAvailable && !isDemo { return "Reconnecting to \(partnerName)…" }
         return SessionCopy.shutterDisabledReason(state, captureInFlight: captureInFlight)
@@ -39,6 +41,7 @@ extension SessionController {
     var zoomDisabledReason: String? {
         if capabilities?.supportsTwoX != true { return "2× isn't available on this camera" }
         if captureInFlight { return "Taking photo…" }
+        if zoomInFlight { return "Zooming…" }
         return SessionCopy.zoomDisabledReason(state)
     }
 
@@ -54,7 +57,9 @@ extension SessionController {
     func toggleZoom() {
         guard zoomDisabledReason == nil, let camera else { return }
         let target = !zoomTwoX
+        zoomInFlight = true
         Task {
+            defer { zoomInFlight = false }
             if await camera.setZoom(twoX: target) {
                 zoomTwoX = target
                 // A zoom change is a new camera configuration; later references record it.
@@ -94,7 +99,9 @@ extension SessionController {
                 let review = try await vault.store(reviewData, asset: AssetID(), kind: .review, uti: "public.jpeg",
                                                    width: rw, height: rh, session: session)
                 let reviewSize = ImageSize(width: Double(rw), height: Double(rh))
-                let observation = people.max { $0.observation(in: reviewSize).size < $1.observation(in: reviewSize).size }?
+                let confident = people.filter { $0.quality >= AutoFrame.minimumQuality }
+                let observation = (confident.isEmpty ? people : confident)
+                    .max { $0.observation(in: reviewSize).size < $1.observation(in: reviewSize).size }?
                     .observation(in: reviewSize)
                 availableOriginals.insert(original.assetID)
                 let shot = ShotRecord(id: ShotID(), number: 0, capturedAt: now(), decision: .unreviewed, decisionRevision: 0,
@@ -110,11 +117,12 @@ extension SessionController {
                 }
                 self.authority = a
                 captureInFlight = false
-                if let image = await vault.image(review, session: session, maxPixel: 1440) { reviewImages[shot.id] = image }
+                // Broadcast in the same main-actor turn as the commit so no other event can slip in between.
                 broadcast([event])
                 guard case .shotCaptured(let committed) = event.event else { return }
                 enqueueSend(committed.id, committed.review)
                 enqueueSend(committed.id, committed.original)
+                if let image = await vault.image(review, session: session, maxPixel: 1440) { reviewImages[committed.id] = image }
             } catch let error as VaultError where error == .diskFull {
                 self.authority?.failCapture()
                 captureInFlight = false
@@ -138,12 +146,17 @@ extension SessionController {
         unacknowledged[descriptor.assetID] = (shotID, descriptor)
         let previous = mediaQueue
         let session = state.sessionID
+        let generation = linkGeneration
         mediaQueue = Task { [weak self] in
             await previous?.value
-            guard let self, let data = await self.vault.data(descriptor, session: session) else { return }
-            guard self.unacknowledged[descriptor.assetID] != nil else { return }
+            guard let self, self.unacknowledged[descriptor.assetID] != nil else { return }
+            // Each asset is sent at most once per connection; a resume starts a new generation.
+            guard self.sentGeneration[descriptor.assetID] != generation, generation == self.linkGeneration else { return }
+            guard let data = await self.vault.data(descriptor, session: session) else { return }
             self.link.send(.mediaManifest(shotID: shotID, media: descriptor))
-            _ = await self.link.sendResource(assetID: descriptor.assetID, data: data)
+            if await self.link.sendResource(assetID: descriptor.assetID, data: data) {
+                self.sentGeneration[descriptor.assetID] = generation
+            }
         }
     }
 
@@ -207,47 +220,48 @@ extension SessionController {
         guard localRole == .photographer, let reducer = guidanceReducer, let instruction = state.activeInstruction,
               foreground, !partnerPaused else { return }
         let size = instruction.imageSize
-        let observations = sample.persons.map { $0.observation(in: size) }
-        let predicted = trackedAnchor ?? instruction.referenceObservation.anchor
-        let ranked = observations.sorted { ($0.anchor - predicted).length < ($1.anchor - predicted).length }
-        var issue: GuidanceIssue?
-        var chosen = ranked.first
-        if ranked.count > 1, let a = ranked.first, let b = ranked.dropFirst().first {
-            let da = (a.anchor - predicted).length, db = (b.anchor - predicted).length
-            if db < da * 1.3 { issue = .multiplePeople; chosen = nil }
-        }
-        if let c = chosen, c.quality < PoseDetector.minimumJointConfidence.asDouble { chosen = nil; issue = .findingSubject }
-        if chosen == nil, issue == nil { issue = .findingSubject }
+        let observations = SubjectTracking.mergeDuplicates(sample.persons.map { $0.observation(in: size) }.filter { $0.size > 0 })
+        let (picked, ambiguous) = SubjectTracking.pick(observations, predicted: trackedAnchor ?? instruction.referenceObservation.anchor,
+                                                   expectedSize: sizeHistory.last ?? instruction.referenceObservation.size,
+                                                   imageWidth: size.width)
+        var issue: GuidanceIssue? = ambiguous ? .multiplePeople : (picked == nil ? .findingSubject : nil)
+        let chosen = picked
 
         var scaleObservable = false
         var magnification: Double?
         if let c = chosen {
+            // A large jump means a different person or a re-acquisition: restart the size history.
+            if let previous = trackedAnchor, (c.anchor - previous).length > 0.3 * size.width { sizeHistory = [] }
             trackedAnchor = c.anchor
             sizeHistory.append(c.size)
             if sizeHistory.count > 5 { sizeHistory.removeFirst() }
             let mean = sizeHistory.reduce(0, +) / Double(sizeHistory.count)
             let variance = sizeHistory.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(sizeHistory.count)
             let relativeSpread = mean > 0 ? variance.squareRoot() / mean : 1
-            // Positive observability: confident shoulders with a stable apparent size over recent samples.
-            scaleObservable = c.quality >= 0.3 && sizeHistory.count >= 3 && relativeSpread < 0.1
+            // Positive observability: detected shoulders with a stable apparent size over recent samples.
+            scaleObservable = sizeHistory.count >= 3 && relativeSpread < 0.1
             magnification = instruction.referenceObservation.size > 0 ? c.size / instruction.referenceObservation.size : nil
             if !scaleObservable, instruction.dimensions.contains(.distance) { issue = issue ?? .holdSteady }
-        } else {
+        } else if !ambiguous {
             sizeHistory = []
         }
-        let roll = camera?.latestRoll
+        // Roll sampled on the video queue at frame time; fall back to the latest reading.
+        let roll = sample.roll ?? camera?.latestRoll
         let measurement = GuidanceMeasurement(frameTime: sample.time, magnification: magnification, anchor: chosen?.anchor,
                                               subjectReliable: chosen != nil, scaleObservable: scaleObservable,
                                               roll: roll?.roll, rollTime: roll?.time, subjectIssue: issue)
         lastMeasurement = measurement
+        let now = ProcessInfo.processInfo.systemUptime
         #if DEBUG
         poseDebug = "\(sample.persons.count) people · q \(String(format: "%.2f", chosen?.quality ?? 0)) · \(sample.imageWidth)×\(sample.imageHeight)"
+            + " · age \(Int((now - sample.time) * 1000))ms"
             + (magnification.map { String(format: " · k %.2f", $0) } ?? "") + (scaleObservable ? "" : " · scale?")
         #endif
-        let (s, snapshot) = reducer.reduce(guidanceState, measurement: measurement, now: ProcessInfo.processInfo.systemUptime)
+        let (s, snapshot) = reducer.reduce(guidanceState, measurement: measurement, now: now)
         guidanceState = s
         publishGuidance(snapshot, force: false)
     }
+
 
     func publishGuidance(_ snapshot: GuidanceSnapshot, force: Bool) {
         let previous = guidance

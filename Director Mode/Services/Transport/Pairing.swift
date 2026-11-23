@@ -78,6 +78,9 @@ final class PSKListener {
                 guard let self, let peer else { return }
                 switch event {
                 case .control(let envelope):
+                    // Only an unauthenticated, still-pending connection is policed here; once a hello
+                    // was handed off, late events from this closure must not touch the new owner's connection.
+                    guard self.pending.contains(where: { $0 === peer }) else { return }
                     if case .hello(let hello) = envelope.message {
                         self.pending.removeAll { $0 === peer }
                         self.onEvent?(.hello(peer, hello))
@@ -114,18 +117,22 @@ enum PSKConnector {
     static func connect(serviceName: String, psk: Data, hello: Hello, epoch: UInt64 = 1, timeout: Duration = .seconds(10)) async throws -> (PeerConnection, ControlMessage) {
         let endpoint = NWEndpoint.service(name: serviceName, type: WireProtocol.bonjourType, domain: "local.", interface: nil)
         let connection = NWConnection(to: endpoint, using: TransportParameters.make(psk: psk))
-        let peer = PeerConnection(connection: connection, epoch: epoch, handshakeOnly: true)
+        // The server proved the PSK during TLS, so the client side needs no handshake-only limits.
+        let peer = PeerConnection(connection: connection, epoch: epoch, handshakeOnly: false)
         let box = ReplyBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(PeerConnection, ControlMessage), Error>) in
                 box.install(cont)
-                peer.start { event in
+                peer.start { [weak peer] event in
+                    guard let peer else { return }
                     switch event {
                     case .ready:
                         peer.send(.hello(hello))
                     case .control(let envelope):
                         switch envelope.message {
                         case .welcome, .reject, .snapshot, .resumed:
+                            // Everything after the reply is buffered for the session link, not dropped.
+                            peer.hold()
                             box.resume(.success((peer, envelope.message)))
                         default:
                             break
@@ -136,9 +143,9 @@ enum PSKConnector {
                         break
                     }
                 }
-                Task {
+                Task { [weak peer] in
                     try? await Task.sleep(for: timeout)
-                    if box.resume(.failure(PairingError.timeout)) { peer.cancel() }
+                    if box.resume(.failure(PairingError.timeout)) { peer?.cancel() }
                 }
             }
         } onCancel: {

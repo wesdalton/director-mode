@@ -35,6 +35,8 @@ struct PoseSample: Sendable {
     var persons: [PersonPose]
     var imageWidth: Int = 0
     var imageHeight: Int = 0
+    /// Device roll read when the frame was processed, before Vision ran.
+    var roll: RollSample?
 }
 
 enum PoseDetector {
@@ -133,10 +135,13 @@ final class FrameProcessor: @unchecked Sendable {
 
     let onPreview: @Sendable (PreviewHeader, Data) -> Void
     let onPose: @Sendable (PoseSample) -> Void
+    let rollProvider: @Sendable () -> RollSample?
 
-    init(onPreview: @escaping @Sendable (PreviewHeader, Data) -> Void, onPose: @escaping @Sendable (PoseSample) -> Void) {
+    init(onPreview: @escaping @Sendable (PreviewHeader, Data) -> Void, onPose: @escaping @Sendable (PoseSample) -> Void,
+         rollProvider: @escaping @Sendable () -> RollSample? = { nil }) {
         self.onPreview = onPreview
         self.onPose = onPose
+        self.rollProvider = rollProvider
     }
 
     func update(_ change: (inout Settings) -> Void) { settings.withLock { change(&$0) } }
@@ -145,6 +150,15 @@ final class FrameProcessor: @unchecked Sendable {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let s = settings.withLock { $0 }
+
+        // Pose first so measurements are as fresh as possible; the roll is read for the same moment.
+        if s.poseEnabled, time - lastPose >= 0.1 {
+            lastPose = time
+            let roll = rollProvider()
+            onPose(PoseSample(time: time, persons: PoseDetector.detect(pixelBuffer: pixelBuffer),
+                              imageWidth: CVPixelBufferGetWidth(pixelBuffer), imageHeight: CVPixelBufferGetHeight(pixelBuffer),
+                              roll: roll))
+        }
 
         if s.previewEnabled, time - lastPreview >= s.previewInterval {
             lastPreview = time
@@ -158,12 +172,6 @@ final class FrameProcessor: @unchecked Sendable {
                                            width: Int(scaled.extent.width.rounded()), height: Int(scaled.extent.height.rounded()))
                 onPreview(header, jpeg)
             }
-        }
-
-        if s.poseEnabled, time - lastPose >= 0.1 {
-            lastPose = time
-            onPose(PoseSample(time: time, persons: PoseDetector.detect(pixelBuffer: pixelBuffer),
-                              imageWidth: CVPixelBufferGetWidth(pixelBuffer), imageHeight: CVPixelBufferGetHeight(pixelBuffer)))
         }
     }
 }

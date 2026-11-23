@@ -46,6 +46,9 @@ final class PeerConnection: Sendable {
         var closed = false
         var lastReceived = ProcessInfo.processInfo.systemUptime
         var handler: (@Sendable (LinkEvent) -> Void)?
+        /// While holding, events queue up until the next owner installs its handler (connector → session link).
+        var holding = false
+        var backlog: [LinkEvent] = []
     }
     private let state = Mutex(State())
 
@@ -85,10 +88,32 @@ final class PeerConnection: Sendable {
 
     func setAuthenticated() { state.withLock { $0.decoder.handshakeOnly = false } }
 
-    func replaceHandler(_ handler: @escaping @Sendable (LinkEvent) -> Void) { state.withLock { $0.handler = handler } }
+    /// Buffer events instead of delivering them until `replaceHandler` runs. Called on the connection queue.
+    func hold() { state.withLock { $0.holding = true } }
+
+    /// Install a new handler on the connection queue and deliver any held events to it first, in order.
+    func replaceHandler(_ handler: @escaping @Sendable (LinkEvent) -> Void) {
+        queue.async { [self] in
+            let held = state.withLock { s -> [LinkEvent] in
+                s.handler = handler
+                s.holding = false
+                defer { s.backlog = [] }
+                return s.backlog
+            }
+            held.forEach(handler)
+        }
+    }
 
     private func emit(_ event: LinkEvent) {
-        let handler = state.withLock { $0.handler }
+        let handler = state.withLock { s -> (@Sendable (LinkEvent) -> Void)? in
+            if s.holding {
+                // Keep control/chunk/close events; cap buffered preview frames.
+                if case .preview = event, s.backlog.count > 32 { return nil }
+                s.backlog.append(event)
+                return nil
+            }
+            return s.handler
+        }
         handler?(event)
     }
 
@@ -138,7 +163,10 @@ final class PeerConnection: Sendable {
             s.closed = true
             return true
         }
-        if shouldEmit { emit(.closed) }
+        guard shouldEmit else { return }
+        // Release the socket on failure/EOF too, not only on explicit cancel.
+        connection.cancel()
+        emit(.closed)
     }
 
     func send(_ message: ControlMessage) {
@@ -181,7 +209,6 @@ final class PeerConnection: Sendable {
     }
 
     func cancel() {
-        connection.cancel()
         finish()
     }
 }

@@ -44,8 +44,11 @@ final class LivePhotographerCamera: PhotographerCamera {
                interruption: @escaping @Sendable (Bool) -> Void) async throws {
         guard await CameraPermission.request() else { throw CameraError.notAuthorized }
         capabilities = try await service.configure()
-        let processor = FrameProcessor(onPreview: previewSink, onPose: poseSink)
+        let motion = self.motion
+        let processor = FrameProcessor(onPreview: previewSink, onPose: poseSink, rollProvider: { motion.latest })
         self.processor = processor
+        // A restarted processor counts frames from zero again; a new epoch keeps the Subject from dropping them.
+        newMediaEpoch()
         service.setFrameSink { buffer in processor.process(buffer) }
         service.setInterruptionHandler(interruption)
         service.start()

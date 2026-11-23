@@ -103,7 +103,9 @@ struct SessionGalleryView: View {
         VStack(spacing: Spacing.x8) {
             SessionToastRegion(controller: controller)
             if controller.missingKeptOriginals > 0 {
-                Text("\(controller.missingKeptOriginals) original\(controller.missingKeptOriginals == 1 ? " is" : "s are") still transferring")
+                Text(controller.link is OfflineLink
+                     ? "\(controller.missingKeptOriginals) original\(controller.missingKeptOriginals == 1 ? " isn't" : "s aren't") on this phone"
+                     : "\(controller.missingKeptOriginals) original\(controller.missingKeptOriginals == 1 ? " is" : "s are") still transferring")
                     .directorFont(.caption).foregroundStyle(DirectorColor.textSecondary)
             }
             HStack(spacing: Spacing.x12) {
@@ -111,7 +113,7 @@ struct SessionGalleryView: View {
                     Task { await controller.startExport(shots) }
                 }
                 .buttonStyle(.directorPrimary)
-                .disabled(shots.isEmpty || controller.missingKeptOriginals > 0)
+                .disabled(shots.isEmpty || controller.missingKeptOriginals > 0 || controller.isSaving)
                 .accessibilityHint("Saves all \(shots.count) kept photos")
                 Button {
                     Task { shareItems = await controller.shareURLs(for: shots) }
@@ -206,7 +208,7 @@ struct PhotoDetailView: View {
                     if let shot = currentShot { Task { await controller.startExport([shot]) } }
                 }
                 .buttonStyle(.directorPrimary)
-                .disabled(currentShot.map { !controller.availableOriginals.contains($0.original.assetID) } ?? true)
+                .disabled(controller.isSaving || (currentShot.map { !controller.availableOriginals.contains($0.original.assetID) } ?? true))
                 .accessibilityLabel(controller.effectiveDestination == .bothPhones ? "Save this photo to both phones" : "Save this photo to this phone")
             }
             .padding(.horizontal, Spacing.inset)
@@ -263,6 +265,7 @@ struct ZoomablePhoto: View {
                 .onChanged { offset = CGSize(width: baseOffset.width + $0.translation.width, height: baseOffset.height + $0.translation.height) }
                 .onEnded { _ in baseOffset = offset } : nil)
             .onTapGesture(count: 2) { withAnimation { reset() } }
+            .onChange(of: zoom) { _, value in if value == 1 { offset = .zero; baseOffset = .zero; baseZoom = 1 } }
             .padding(.horizontal, Spacing.x8)
             .accessibilityLabel("Shot \(shot.number)")
             .accessibilityAddTraits(.isImage)
@@ -274,6 +277,8 @@ struct ZoomablePhoto: View {
 }
 
 extension SessionController {
+    var isSaving: Bool { !savingBatches.isEmpty || latestExportSummary?.isInProgress == true }
+
     var missingKeptOriginals: Int {
         state.keptShots.filter { !availableOriginals.contains($0.original.assetID) }.count
     }

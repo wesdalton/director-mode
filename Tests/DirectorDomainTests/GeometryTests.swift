@@ -136,6 +136,19 @@ struct GeometryTests {
         #expect(close(w / h, 0.75, 1e-9))
     }
 
+    @Test("Rotating never changes scale; it stops at the largest angle that fits")
+    func rotationKeepsScale() {
+        let big = FrameTransform(center: size.center, scale: 1.25, theta: 0)
+        let turned = FrameGeometry.rotated(big, to: radians(15), in: size)
+        #expect(abs(turned.scale - 1.25) < 1e-9)
+        #expect(turned.theta > 0 && turned.theta < radians(15))
+        #expect(FrameGeometry.isWithinBounds(turned, in: size))
+        let back = FrameGeometry.rotated(turned, to: 0, in: size)
+        #expect(abs(back.scale - 1.25) < 1e-9 && abs(back.theta) < 1e-9)
+        let small = FrameTransform(center: size.center, scale: 0.7, theta: 0)
+        #expect(abs(FrameGeometry.rotated(small, to: radians(10), in: size).theta - radians(10)) < 1e-9)
+    }
+
     @Test("map and unmap round trip on a non-square image")
     func roundTrip() {
         let p = Point2(x: 123.4, y: 876.5)

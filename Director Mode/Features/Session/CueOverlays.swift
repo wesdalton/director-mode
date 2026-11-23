@@ -136,7 +136,8 @@ struct LevelCue: View {
             }
             if !matched {
                 line(color: DirectorColor.cueUnmatched)
-                    .rotationEffect(.degrees(-residualDegrees))
+                    // Same clockwise convention as the frame outline: positive residual tilts clockwise.
+                    .rotationEffect(.degrees(residualDegrees))
                     .overlay(alignment: .trailing) {
                         Text("Target").directorFont(.tag).foregroundStyle(DirectorColor.cueUnmatched).offset(y: 14)
                     }

@@ -5,7 +5,7 @@ extension SessionController {
     // MARK: Photos export with per-device receipts (§15)
 
     var effectiveDestination: SaveDestination {
-        profile.saveDestination == .bothPhones && !(link is OfflineLink) ? .bothPhones : .thisPhone
+        profile.saveDestination == .bothPhones && !(link is OfflineLink) && !partnerLeft ? .bothPhones : .thisPhone
     }
 
     func saveTitle(forCount count: Int) -> String {
@@ -40,15 +40,19 @@ extension SessionController {
             if linkAvailable {
                 link.send(.exportRequest(request))
             } else {
-                batch.setAll(.pendingConsent, device: partner.peerID)
+                // Re-sent automatically after reconnecting (resendPendingExportRequests).
+                batch.setAll(.unavailable, device: partner.peerID)
             }
         }
         exports.append(batch)
-        persistExports()
+        await persistExportsNow()
         await performLocalSave(request.batchID)
     }
 
     func performLocalSave(_ batchID: BatchID) async {
+        // One writer per batch: overlapping runs would write the same original twice.
+        guard savingBatches.insert(batchID).inserted else { return }
+        defer { savingBatches.remove(batchID) }
         guard let index = exports.firstIndex(where: { $0.request.batchID == batchID }) else { return }
         let request = exports[index].request
         if !(await PhotoLibraryWriter.authorize()) {
@@ -60,13 +64,14 @@ extension SessionController {
         for item in request.items {
             guard let shot = state.shot(item.shotID) else { continue }
             let state = exports.first { $0.request.batchID == batchID }?.states[localPeer]?[item.assetID]
-            if state == .saved { continue }
+            if state == .saved || state == .writing { continue }
             guard await vault.exists(shot.original, session: self.state.sessionID) else {
                 setLocalExport(.awaitingAsset, batchID: batchID, item: item)
                 continue
             }
             // Persist the writing intent before calling PhotoKit so a crash surfaces as "uncertain" (§15.2).
             setLocalExport(.writing, batchID: batchID, item: item)
+            await persistExportsNow()
             let url = await vault.finalURL(shot.original, session: self.state.sessionID)
             do {
                 _ = try await PhotoLibraryWriter.save(fileURL: url)
@@ -90,7 +95,8 @@ extension SessionController {
 
     private func reportExportSummary(_ batchID: BatchID) {
         guard let batch = exports.first(where: { $0.request.batchID == batchID }) else { return }
-        let includesPartner = batch.request.destinations.contains(partner.peerID)
+        // Only the initiator reports both phones; the partner reports its own save.
+        let includesPartner = batch.request.initiator == localPeer && batch.request.destinations.contains(partner.peerID)
         let summary = batch.summary(local: localPeer, partner: includesPartner ? partner.peerID : nil, partnerName: partnerName)
         let action: ToastAction? = summary.needsAction ? .retryExport(batchID) : nil
         show(Toast(icon: summary.isComplete ? .circleCheck : (summary.needsAction ? .alert : .loader), message: summary.text,
@@ -98,7 +104,11 @@ extension SessionController {
     }
 
     func applyExportReceipt(_ receipt: ExportReceipt) {
-        guard let index = exports.firstIndex(where: { $0.request.batchID == receipt.batchID }) else { return }
+        guard let index = exports.firstIndex(where: { $0.request.batchID == receipt.batchID }) else {
+            // The consent alert may still be open; keep the receipt for when the batch exists.
+            pendingReceipts[receipt.batchID, default: []].append(receipt)
+            return
+        }
         exports[index].apply(receipt)
         persistExports()
         if exports[index].request.initiator == localPeer { reportExportSummary(receipt.batchID) }
@@ -108,12 +118,22 @@ extension SessionController {
     func respondToIncomingExport(accept: Bool) async {
         guard let request = incomingExport else { return }
         incomingExport = nil
-        var batch = ExportBatch(request: request)
+        await respond(to: request, accept: accept)
+    }
+
+    func respond(to request: ExportRequest, accept: Bool) async {
+        var batch = exports.first(where: { $0.request.batchID == request.batchID }) ?? ExportBatch(request: request)
+        for receipt in pendingReceipts.removeValue(forKey: request.batchID) ?? [] { batch.apply(receipt) }
+        exports.removeAll { $0.request.batchID == request.batchID }
+        if accept {
+            // Retry only what this phone hasn't saved.
+            for item in batch.unresolvedAssets(for: localPeer) { batch.states[localPeer]?[item.assetID] = .pendingConsent }
+        }
         if !accept {
             batch.setAll(.declined, device: localPeer)
             exports.append(batch)
             persistExports()
-            for item in request.items {
+            for item in request.items where batch.states[localPeer]?[item.assetID] != .saved {
                 link.send(.exportReceipt(ExportReceipt(batchID: request.batchID, device: localPeer, assetID: item.assetID,
                                                        sha256: item.sha256, state: .declined, completedAt: Date())))
             }
@@ -148,6 +168,26 @@ extension SessionController {
         guard let repository else { return }
         let batches = exports, session = state.sessionID
         Task { try? await repository.saveExports(batches, session: session) }
+    }
+
+    /// Awaited save, used before PhotoKit writes so a crash can be reported as "may have completed".
+    func persistExportsNow() async {
+        guard let repository else { return }
+        try? await repository.saveExports(exports, session: state.sessionID)
+    }
+
+    /// After reconnecting, re-ask the partner for any of our batches it never answered.
+    func resendPendingExportRequests() {
+        guard linkAvailable else { return }
+        for i in exports.indices where exports[i].request.initiator == localPeer && exports[i].request.destinations.contains(partner.peerID) {
+            let states = exports[i].states[partner.peerID]?.values.map { $0 } ?? []
+            guard states.contains(.unavailable) || states.contains(.pendingConsent) else { continue }
+            for item in exports[i].request.items where exports[i].states[partner.peerID]?[item.assetID] == .unavailable {
+                exports[i].states[partner.peerID]?[item.assetID] = .pendingConsent
+            }
+            link.send(.exportRequest(exports[i].request))
+        }
+        persistExports()
     }
 
     // MARK: Share

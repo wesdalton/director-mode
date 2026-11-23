@@ -64,7 +64,15 @@ extension SessionController {
                 .filter { $0.observation.quality >= AutoFrame.minimumQuality }
             draft?.candidates = candidates
             draft?.detectionFinished = true
-            if draft?.reference == nil, candidates.count == 1 { draft?.reference = candidates[0].observation }
+            if candidates.count == 1 {
+                // Use the visible candidate unless it is the same person the Photographer measured.
+                let only = candidates[0].observation
+                if let pick = draft?.reference, (pick.anchor - only.anchor).length <= 0.05 * size.width {
+                    draft?.reference = pick
+                } else {
+                    draft?.reference = only
+                }
+            }
             if candidates.count > 1, let photographerPick = shot.referenceObservation {
                 // Default to the person the Photographer measured, but let the Subject tap another.
                 draft?.reference = candidates.min { ($0.observation.anchor - photographerPick.anchor).length < ($1.observation.anchor - photographerPick.anchor).length }?.observation
@@ -96,6 +104,8 @@ extension SessionController {
 
     func autoFrame(selecting candidate: Int? = nil) {
         guard var d = draft else { return }
+        // An explicitly chosen reference person counts as the selection.
+        let candidate = candidate ?? d.candidates.first(where: { $0.observation == d.reference && d.candidates.count > 1 })?.id
         switch AutoFrame.suggest(candidates: d.candidates, selected: candidate, size: d.size) {
         case .frame(let frame):
             if let candidate, let pick = d.candidates.first(where: { $0.id == candidate }) { d.reference = pick.observation }
@@ -114,10 +124,12 @@ extension SessionController {
 
     func selectReference(_ candidate: PersonCandidate) {
         guard var d = draft else { return }
+        let wasChoosingForAutoFrame = d.selectingCandidate
         d.reference = candidate.observation
         d.selectingCandidate = false
         d.message = nil
         draft = d
+        if wasChoosingForAutoFrame { autoFrame(selecting: candidate.id) }
     }
 
     var sendDisabledReason: String? {

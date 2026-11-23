@@ -41,7 +41,8 @@ struct ExportBatch: Codable, Sendable, Equatable {
         self.request = request
         var s: [PeerID: [AssetID: AssetExportState]] = [:]
         for device in request.destinations {
-            s[device] = Dictionary(uniqueKeysWithValues: request.items.map { ($0.assetID, AssetExportState.pendingConsent) })
+            // A malformed remote request listing an asset twice must not trap.
+            s[device] = Dictionary(request.items.map { ($0.assetID, AssetExportState.pendingConsent) }, uniquingKeysWith: { a, _ in a })
         }
         states = s
     }

@@ -41,6 +41,10 @@ final class LiveSessionLink: SessionLink {
     private var reconnectTask: Task<Void, Never>?
     private var closed = false
     private var paused = false
+    /// Partner reported it is backgrounded; its silence is expected, so don't cut the link for it.
+    private var remotePaused = false
+    /// Partner explicitly left; never try to reconnect.
+    private var remoteLeft = false
     private var epoch: UInt64 = 1
     private var droppedAt: Date?
     var lastSequenceProvider: () -> UInt64 = { 0 }
@@ -65,19 +69,35 @@ final class LiveSessionLink: SessionLink {
     private func attach(_ connection: PeerConnection) {
         connection.setAuthenticated()
         slot.set(connection)
-        let id = ObjectIdentifier(connection)
-        connection.replaceHandler { [weak self] event in
-            Task { @MainActor in self?.handle(event, from: id) }
+        connection.replaceHandler { [weak self, weak connection] event in
+            Task { @MainActor in
+                guard let connection else { return }
+                self?.handle(event, from: connection)
+            }
         }
+        // Re-announce our own pause state on every new connection.
+        if paused { connection.send(.paused) }
+        if connection.isClosed { connectionDropped() }
     }
 
-    private func handle(_ event: LinkEvent, from id: ObjectIdentifier) {
-        guard let current = slot.current, ObjectIdentifier(current) == id else { return }
+    private func handle(_ event: LinkEvent, from connection: PeerConnection) {
+        guard let current = slot.current, current === connection else { return }
         switch event {
         case .control(let envelope):
             switch envelope.message {
             case .ping(let sent): current.send(.pong(echo: sent))
             case .pong: break
+            case .paused:
+                remotePaused = true
+                onEvent?(.control(.paused))
+            case .resumed:
+                remotePaused = false
+                onEvent?(.control(.resumed))
+            case .leave:
+                remoteLeft = true
+                reconnectTask?.cancel()
+                reconnectTask = nil
+                onEvent?(.control(.leave))
             default: onEvent?(.control(envelope.message))
             }
         case .preview(let header, let data): onEvent?(.preview(header, data))
@@ -92,9 +112,13 @@ final class LiveSessionLink: SessionLink {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !self.closed else { return }
-                guard let connection = self.slot.current, !connection.isClosed else { continue }
+                guard let connection = self.slot.current else { continue }
+                if connection.isClosed {
+                    self.connectionDropped()
+                    continue
+                }
                 connection.send(.ping(sent: ProcessInfo.processInfo.systemUptime))
-                if ProcessInfo.processInfo.systemUptime - connection.lastReceived > 3, !self.paused {
+                if ProcessInfo.processInfo.systemUptime - connection.lastReceived > 3, !self.paused, !self.remotePaused {
                     connection.cancel()
                 }
             }
@@ -104,6 +128,8 @@ final class LiveSessionLink: SessionLink {
     private func connectionDropped() {
         guard !closed else { return }
         slot.set(nil)
+        // After an explicit leave the partner's listener is gone; keep the "left" state instead of reconnecting.
+        guard !remoteLeft else { return }
         if droppedAt == nil { droppedAt = Date() }
         onEvent?(.quality(.reconnecting))
         if !isHost { startReconnect() }
@@ -123,6 +149,11 @@ final class LiveSessionLink: SessionLink {
         let listener = PSKListener(serviceName: serviceName, psk: resumeKey)
         listener.onEvent = { [weak self] event in
             guard let self else { return }
+            if case .failed = event {
+                // iOS can reclaim a suspended app's listener; re-register so the joiner can come back.
+                self.restartResumeListener(after: .seconds(1))
+                return
+            }
             if case .hello(let peer, let hello) = event {
                 guard hello.peerID == self.remotePeer, hello.sessionID == self.sessionID, case .resume = hello.purpose else {
                     peer.send(.reject(.unknownSession)); peer.cancel(); return
@@ -130,6 +161,7 @@ final class LiveSessionLink: SessionLink {
                 // A newer connection replaces the old one; never two concurrent connections for one peer.
                 self.slot.current?.cancel()
                 self.epoch += 1
+                self.remotePaused = false
                 self.attach(peer)
                 peer.send(.resumed)
                 self.droppedAt = nil
@@ -139,6 +171,16 @@ final class LiveSessionLink: SessionLink {
         }
         listener.start()
         resumeListener = listener
+    }
+
+    private func restartResumeListener(after delay: Duration) {
+        resumeListener?.stop()
+        resumeListener = nil
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !self.closed, self.resumeListener == nil else { return }
+            self.startResumeListener()
+        }
     }
 
     func retryNow() {
@@ -164,6 +206,7 @@ final class LiveSessionLink: SessionLink {
                     let (peer, reply) = try await PSKConnector.connect(serviceName: self.serviceName, psk: self.resumeKey, hello: hello,
                                                                        epoch: self.epoch, timeout: .seconds(6))
                     if case .resumed = reply {
+                        self.remotePaused = false
                         self.attach(peer)
                         self.droppedAt = nil
                         self.reconnectTask = nil
@@ -194,7 +237,11 @@ final class LiveSessionLink: SessionLink {
 
     func resume() {
         paused = false
-        if slot.current == nil { if !isHost { retryNow() } } else { send(.resumed) }
+        if slot.current == nil {
+            if isHost { restartResumeListener(after: .milliseconds(200)) } else { retryNow() }
+        } else {
+            send(.resumed)
+        }
     }
 
     func close() {

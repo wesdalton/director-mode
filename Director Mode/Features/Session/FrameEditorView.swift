@@ -2,13 +2,14 @@ import SwiftUI
 
 struct FrameEditorView: View {
     @Bindable var controller: SessionController
-    @State private var gestureStart: FrameTransform?
-    @State private var gestureMode: GestureMode?
-    @State private var pinchStart: FrameTransform?
-    @State private var twistStart: FrameTransform?
+    /// Gesture-start snapshots reset automatically when a gesture ends or is cancelled.
+    @GestureState private var dragSession: DragSession?
+    @GestureState private var pinchStart: FrameTransform?
+    @State private var dialStart: FrameTransform?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum GestureMode { case corner(Int, Point2), move }
+    private struct DragSession { var start: FrameTransform; var mode: GestureMode? }
     private let margin: CGFloat = 0.2
 
     var body: some View {
@@ -55,9 +56,13 @@ struct FrameEditorView: View {
                     .frame(maxWidth: .infinity)
 
                 HStack(spacing: Spacing.x12) {
-                    RotateDial(theta: draft.frame.theta) { newTheta in
-                        controller.updateDraftFrame(FrameGeometry.rotated(draft.frame, to: newTheta, in: draft.size))
-                    }
+                    RotateDial(theta: draft.frame.theta, onChange: { newTheta in
+                        guard let current = controller.draft else { return }
+                        // Rotate from the drag-start frame so turning back restores the same frame.
+                        let start = dialStart ?? current.frame
+                        dialStart = start
+                        controller.updateDraftFrame(FrameGeometry.rotated(start, to: newTheta, in: current.size))
+                    }, onEnd: { dialStart = nil })
                     Button {
                         controller.autoFrame()
                     } label: {
@@ -109,8 +114,7 @@ struct FrameEditorView: View {
             .clipShape(.rect(cornerRadius: Radius.photo, style: .continuous))
             .contentShape(.rect)
             .highPriorityGesture(dragGesture(draft: draft, map: map))
-            .simultaneousGesture(pinchGesture(draft: draft, map: map))
-            .simultaneousGesture(twistGesture(draft: draft))
+            .simultaneousGesture(pinchTwistGesture(map: map))
             .modifier(FrameAccessibility(draft: draft, controller: controller))
     }
 
@@ -152,56 +156,47 @@ struct FrameEditorView: View {
 
     private func dragGesture(draft: FrameDraft, map: CanonicalMapping) -> some Gesture {
         DragGesture(minimumDistance: 2)
-            .onChanged { value in
-                guard let current = controller.draft else { return }
-                if gestureStart == nil {
-                    gestureStart = current.frame
+            .updating($dragSession) { value, session, _ in
+                // Two-finger pinch/twist owns the frame while it is active.
+                guard pinchStart == nil, let current = controller.draft else { return }
+                if session == nil {
                     let corners = map.corners(current.frame)
+                    var mode: GestureMode?
                     if let i = corners.indices.min(by: { dist(corners[$0], value.startLocation) < dist(corners[$1], value.startLocation) }),
                        dist(corners[i], value.startLocation) <= 22 {
-                        gestureMode = .corner(i, FrameGeometry.corners(of: current.frame, in: current.size)[i])
+                        mode = .corner(i, FrameGeometry.corners(of: current.frame, in: current.size)[i])
                     } else if PolygonShape(points: corners).path(in: .zero).contains(value.startLocation) {
-                        gestureMode = .move
-                    } else {
-                        gestureMode = nil
+                        mode = .move
                     }
+                    session = DragSession(start: current.frame, mode: mode)
                 }
-                guard let start = gestureStart, let mode = gestureMode else { return }
+                guard let s = session, let mode = s.mode else { return }
                 let delta = Point2(x: value.translation.width / map.scale, y: value.translation.height / map.scale)
                 switch mode {
                 case .corner(let index, let startCorner):
-                    controller.updateDraftFrame(FrameGeometry.resized(start, cornerIndex: index, dragTo: startCorner + delta, in: current.size))
+                    controller.updateDraftFrame(FrameGeometry.resized(s.start, cornerIndex: index, dragTo: startCorner + delta, in: current.size))
                 case .move:
-                    controller.updateDraftFrame(FrameGeometry.translated(start, by: delta, in: current.size))
+                    controller.updateDraftFrame(FrameGeometry.translated(s.start, by: delta, in: current.size))
                 }
             }
-            .onEnded { _ in
-                gestureStart = nil
-                gestureMode = nil
-            }
     }
 
-    private func pinchGesture(draft: FrameDraft, map: CanonicalMapping) -> some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
+    /// Pinch and twist as one transaction from one start snapshot (§13.2).
+    private func pinchTwistGesture(map: CanonicalMapping) -> some Gesture {
+        MagnifyGesture().simultaneously(with: RotateGesture())
+            .updating($pinchStart) { value, start, _ in
                 guard let current = controller.draft else { return }
-                let start = pinchStart ?? current.frame
-                pinchStart = start
-                let anchor = map.image(value.startLocation)
-                controller.updateDraftFrame(FrameGeometry.scaled(start, by: value.magnification, around: anchor, in: current.size))
+                let origin = start ?? current.frame
+                start = origin
+                var frame = origin
+                if let magnify = value.first {
+                    frame = FrameGeometry.scaled(origin, by: magnify.magnification, around: map.image(magnify.startLocation), in: current.size)
+                }
+                if let rotate = value.second {
+                    frame = FrameGeometry.rotated(frame, to: origin.theta + rotate.rotation.radians, in: current.size)
+                }
+                controller.updateDraftFrame(frame)
             }
-            .onEnded { _ in pinchStart = nil }
-    }
-
-    private func twistGesture(draft: FrameDraft) -> some Gesture {
-        RotateGesture()
-            .onChanged { value in
-                guard let current = controller.draft else { return }
-                let start = twistStart ?? current.frame
-                twistStart = start
-                controller.updateDraftFrame(FrameGeometry.rotated(start, to: start.theta + value.rotation.radians, in: current.size))
-            }
-            .onEnded { _ in twistStart = nil }
     }
 
     private func dist(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
@@ -259,6 +254,7 @@ struct DirectionChipView: View {
 struct RotateDial: View {
     var theta: Double
     var onChange: (Double) -> Void
+    var onEnd: () -> Void = {}
     @State private var dragStart: Double?
     private let pointsPerDegree: CGFloat = 8
 
@@ -295,7 +291,10 @@ struct RotateDial: View {
                         if abs(next) < 0.6 { next = 0 }
                         onChange(radians(min(15, max(-15, next))))
                     }
-                    .onEnded { _ in dragStart = nil }
+                    .onEnded { _ in
+                        dragStart = nil
+                        onEnd()
+                    }
             )
             Text(label(deg)).directorFont(.callout).monospacedDigit().foregroundStyle(DirectorColor.textPrimary)
                 .frame(minWidth: 40, alignment: .trailing)
@@ -308,8 +307,8 @@ struct RotateDial: View {
         .accessibilityValue(abs(deg) < 0.5 ? "Level" : "\(Int(abs(deg).rounded())) degrees \(deg > 0 ? "right" : "left")")
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: onChange(radians(min(15, deg.rounded() + 1)))
-            case .decrement: onChange(radians(max(-15, deg.rounded() - 1)))
+            case .increment: onChange(radians(min(15, deg.rounded() + 1))); onEnd()
+            case .decrement: onChange(radians(max(-15, deg.rounded() - 1))); onEnd()
             @unknown default: break
             }
         }

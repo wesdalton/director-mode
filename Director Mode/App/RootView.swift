@@ -47,7 +47,8 @@ struct RootView: View {
     }
 
     private var sessionBinding: Binding<SessionController?> {
-        Binding(get: { model.session }, set: { value in if value == nil { model.leaveSession() } })
+        // Leaving is explicit (Done / End on this phone); a cascading dismissal must not end the session.
+        Binding(get: { model.session }, set: { _ in })
     }
 
     private var onboardingBinding: Binding<Bool> {

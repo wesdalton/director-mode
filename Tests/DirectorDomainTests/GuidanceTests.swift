@@ -80,7 +80,8 @@ struct GuidanceTests {
         lost.subjectReliable = false
         lost.subjectIssue = .findingSubject
         let (_, lostSnap) = reducer.reduce(state, measurement: lost, now: 2.6)
-        #expect(!lostSnap.allMatched && lostSnap.issue == .findingSubject && lostSnap.liveFrame == nil)
+        // Last geometry stays as a dimmed (unreliable) guide, never as green.
+        #expect(!lostSnap.allMatched && lostSnap.issue == .findingSubject && !lostSnap.reliable && lostSnap.liveFrame != nil)
         var noScale = matching(fixture, t: 2.7)
         noScale.scaleObservable = false
         #expect(reducer.reduce(state, measurement: noScale, now: 2.7).1.allMatched == false)
@@ -139,6 +140,21 @@ struct GuidanceTests {
         let snap = reducer.reduce(reducer.initialState(), measurement: m, now: 0).1
         #expect(snap.dimensions.count == 1 && snap.stepNumber == 1)
         #expect(snap.cueText == "Rotate right 5°")
+    }
+
+    @Test("A one-sample dropout does not un-complete a step held inside its leave band")
+    func dropoutKeepsCompletedStep() {
+        let reducer = GuidanceReducer(instruction: fixture)
+        var state = reducer.initialState()
+        for i in 0...6 { state = reducer.reduce(state, measurement: matching(fixture, t: Double(i) / 10, scaleFactor: 1.0), now: Double(i) / 10).0 }
+        #expect(state.completed.contains(.distance))
+        state = reducer.reduce(state, measurement: matching(fixture, t: 0.7, scaleFactor: 1.04), now: 0.7).0
+        var lost = matching(fixture, t: 0.8)
+        lost.subjectReliable = false
+        state = reducer.reduce(state, measurement: lost, now: 0.8).0
+        let (after, snap) = reducer.reduce(state, measurement: matching(fixture, t: 0.9, scaleFactor: 1.04), now: 0.9)
+        #expect(after.completed.contains(.distance))
+        #expect(snap.activeDimension != .distance)
     }
 
     @Test("Aim axis hysteresis needs 25% dominance to switch")

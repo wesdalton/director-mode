@@ -104,6 +104,7 @@ struct HistoryGalleryLoader: View {
         }
         .background(DirectorColor.bgApp)
         .task {
+            guard controller == nil, !failed else { return }
             controller = await model.openHistory(summary)
             failed = controller == nil
         }

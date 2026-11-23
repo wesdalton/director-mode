@@ -106,6 +106,11 @@ final class SessionController: Identifiable {
     @ObservationIgnored var sizeHistory: [Double] = []
     @ObservationIgnored var unacknowledged: [AssetID: (ShotID, MediaDescriptor)] = [:]
     @ObservationIgnored var mediaQueue: Task<Void, Never>?
+    @ObservationIgnored var linkGeneration = 0
+    @ObservationIgnored var savingBatches: Set<BatchID> = []
+    @ObservationIgnored var pendingReceipts: [BatchID: [ExportReceipt]] = [:]
+    @ObservationIgnored var zoomInFlight = false
+    @ObservationIgnored var sentGeneration: [AssetID: Int] = [:]
     @ObservationIgnored var pendingTimeout: Task<Void, Never>?
     @ObservationIgnored var toastTask: Task<Void, Never>?
     @ObservationIgnored var watchdog: Task<Void, Never>?
@@ -170,6 +175,8 @@ final class SessionController: Identifiable {
         case .resumed:
             linkQuality = .connected
             partnerLeft = false
+            // A reconnect only completes while both apps are foreground, so the partner is no longer paused.
+            partnerPaused = false
             reconcileAfterResume()
         }
     }
@@ -218,8 +225,12 @@ final class SessionController: Identifiable {
             handleReceipt(asset, sha: sha)
         case .exportRequest(let request):
             guard request.sessionID == state.sessionID else { return }
-            if exports.contains(where: { $0.request.batchID == request.batchID }) { return }
-            incomingExport = request
+            if let existing = exports.first(where: { $0.request.batchID == request.batchID }) {
+                // A retry from the partner re-asks only if this phone hasn't saved everything.
+                let mine = existing.states[localPeer]?.values.map { $0 } ?? []
+                guard mine.contains(where: { $0 == .declined || $0 == .failed || $0 == .uncertain || $0 == .unavailable }) else { return }
+            }
+            if incomingExport == nil { incomingExport = request }
         case .exportConsent:
             break
         case .exportReceipt(let receipt):
@@ -320,10 +331,16 @@ final class SessionController: Identifiable {
 
     /// Retries with the same operation ID so the authority can deduplicate (§8 intent timeout).
     func retryPending() {
+        if toast?.action == .retryCommand { toast = nil }
         guard pending != nil else { return }
         pending?.timedOut = false
-        toast = nil
         sendPending()
+    }
+
+    func clearPendingCommand() {
+        pendingTimeout?.cancel()
+        pending = nil
+        if toast?.action == .retryCommand { toast = nil }
     }
 
     func cancelPending() {
@@ -382,6 +399,8 @@ final class SessionController: Identifiable {
     /// Records a local end intent while the partner is unreachable (§7.7). Not a remote acknowledgment.
     func endOnThisPhone() {
         endSheetPresented = false
+        activeGalleryPresented = false
+        clearPendingCommand()
         localPendingEnd = true
         camera?.stop()
         persist()
@@ -450,7 +469,8 @@ final class SessionController: Identifiable {
         guidanceReducer = nil
         draft = nil
         endSheetPresented = false
-        pending = nil
+        activeGalleryPresented = false
+        clearPendingCommand()
         let kept = state.keptShots
         var keep = Set<AssetID>()
         for shot in kept { keep.insert(shot.original.assetID); keep.insert(shot.review.assetID) }
@@ -493,7 +513,7 @@ final class SessionController: Identifiable {
 
     private func tickWatchdog() {
         let now = ProcessInfo.processInfo.systemUptime
-        if localRole == .photographer, let reducer = guidanceReducer, var m = lastMeasurement, now - m.frameTime > 0.3 {
+        if localRole == .photographer, foreground, !partnerPaused, let reducer = guidanceReducer, var m = lastMeasurement, now - m.frameTime > 0.3 {
             // No fresh pose sample: re-evaluate so staleness revokes readiness.
             m.subjectIssue = .staleMeasurement
             let (s, snapshot) = reducer.reduce(guidanceState, measurement: m, now: now)
@@ -508,15 +528,15 @@ final class SessionController: Identifiable {
     }
 
     private func reconcileAfterResume() {
+        if foreground { link.send(.resumed) }
+        resendPendingExportRequests()
         if localRole == .subject {
             link.send(.replayRequest(afterSequence: state.sequence))
             if pending != nil { retryPending() }
         } else if let authority {
             link.send(.snapshot(authority.state))
-            for (asset, value) in unacknowledged {
-                _ = asset
-                enqueueSend(value.0, value.1)
-            }
+            linkGeneration += 1
+            for value in unacknowledged.values { enqueueSend(value.0, value.1) }
             camera?.newMediaEpoch()
             guidanceState = GuidanceReducer.State()
         }

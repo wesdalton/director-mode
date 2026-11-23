@@ -28,8 +28,8 @@ struct SessionRootView: View {
             }
         }
         .alert(consentTitle, isPresented: consentBinding) {
-            Button("Save") { Task { await controller.respondToIncomingExport(accept: true) } }
-            Button("Not now", role: .cancel) { Task { await controller.respondToIncomingExport(accept: false) } }
+            Button("Save") { answerConsent(accept: true) }
+            Button("Not now", role: .cancel) { answerConsent(accept: false) }
         } message: {
             Text("\(controller.partnerName) asked to save the photos you both kept. Only photos from this session are saved.")
         }
@@ -61,9 +61,15 @@ struct SessionRootView: View {
         return n == 1 ? "Save 1 photo from this session to Photos?" : "Save \(n) photos from this session to Photos?"
     }
 
+    // The alert's own dismissal must not answer for the user; only the buttons do.
     private var consentBinding: Binding<Bool> {
-        Binding(get: { controller.incomingExport != nil },
-                set: { if !$0, controller.incomingExport != nil { Task { await controller.respondToIncomingExport(accept: false) } } })
+        Binding(get: { controller.incomingExport != nil && !controller.activeGalleryPresented }, set: { _ in })
+    }
+
+    private func answerConsent(accept: Bool) {
+        guard let request = controller.incomingExport else { return }
+        controller.incomingExport = nil
+        Task { await controller.respond(to: request, accept: accept) }
     }
 }
 

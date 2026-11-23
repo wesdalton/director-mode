@@ -180,6 +180,8 @@ actor MediaVault {
         let dir = root.appending(path: session.description)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
         for file in files {
+            // In-progress downloads/writes (".in-", ".tmp-") are finished or cleaned by their owners.
+            if file.lastPathComponent.hasPrefix(".") { continue }
             let stem = file.deletingPathExtension().lastPathComponent
             if let id = AssetID(string: stem), keep.contains(id) { continue }
             try? FileManager.default.removeItem(at: file)

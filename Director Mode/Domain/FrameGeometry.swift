@@ -196,9 +196,23 @@ enum FrameGeometry {
         return clamped(f, in: size, bounds: bounds)
     }
 
+    /// Rotation changes θ only (§13.2). If the full angle cannot fit at the current scale, rotate as far as
+    /// it fits instead of shrinking the frame.
     static func rotated(_ start: FrameTransform, to theta: Double, in size: ImageSize, bounds: EditorBounds = .standard) -> FrameTransform {
-        var f = start
-        f.theta = theta
-        return clamped(f, in: size, bounds: bounds)
+        let target = min(max(theta, -bounds.maxTheta), bounds.maxTheta)
+        func fitting(_ t: Double) -> FrameTransform? {
+            var f = start
+            f.theta = t
+            let c = clamped(f, in: size, bounds: bounds)
+            return abs(c.scale - start.scale) < 1e-9 ? c : nil
+        }
+        if let f = fitting(target) { return f }
+        guard fitting(start.theta) != nil else { var f = start; f.theta = target; return clamped(f, in: size, bounds: bounds) }
+        var lo = start.theta, hi = target
+        for _ in 0..<24 {
+            let mid = (lo + hi) / 2
+            if fitting(mid) != nil { lo = mid } else { hi = mid }
+        }
+        return fitting(lo) ?? start
     }
 }

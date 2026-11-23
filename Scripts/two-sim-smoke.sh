@@ -1,5 +1,6 @@
 #!/bin/bash
 # Two-simulator live transport smoke test: Subject host on A, Photographer joiner (synthetic camera) on B.
+# Optional: BACKGROUND_AT=<step> BACKGROUND_SECONDS=<n> sends the Subject app to the background mid-session.
 set -e
 cd "$(dirname "$0")/.."
 A=${SIM_A:-0761FC94-9A01-404E-92EF-21AD99041CF9}
@@ -23,6 +24,12 @@ echo "invitation: ${URL:0:60}..."
 xcrun simctl launch $B $BUNDLE -ProfileName Tom -JoinURL "$URL" -SyntheticCamera -LiveAutopilot > /dev/null
 for i in $(seq 1 ${COUNT:-30}); do
   sleep ${INTERVAL:-3}
+  if [ "$i" = "${BACKGROUND_AT:-0}" ]; then
+    echo "backgrounding Subject for ${BACKGROUND_SECONDS:-6}s at step $i"
+    xcrun simctl launch $A com.apple.Preferences > /dev/null
+    sleep ${BACKGROUND_SECONDS:-6}
+    xcrun simctl launch $A $BUNDLE > /dev/null
+  fi
   xcrun simctl io $A screenshot --type=png $OUT/a-$(printf %02d $i).png > /dev/null 2>&1 &
   xcrun simctl io $B screenshot --type=png $OUT/b-$(printf %02d $i).png > /dev/null 2>&1 &
   wait
