@@ -25,8 +25,9 @@ struct ShotReviewView: View {
             .accessibilityElement(children: .combine)
 
             GeometryReader { geo in
-                let width = min(geo.size.width - 2 * Spacing.inset, geo.size.height * 3 / 4)
-                card(shot, width: width)
+                let aspect = shot.map { CGFloat($0.review.pixelHeight) / CGFloat(max($0.review.pixelWidth, 1)) } ?? 4 / 3
+                let width = min(geo.size.width - 2 * Spacing.inset, geo.size.height / aspect)
+                card(shot, width: width, aspect: aspect)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
@@ -52,11 +53,11 @@ struct ShotReviewView: View {
         return "\(shot.capturedAt.formatted(date: .omitted, time: .shortened)) · from \(photographer)"
     }
 
-    @ViewBuilder private func card(_ shot: ShotRecord?, width: CGFloat) -> some View {
-        let height = width * 4 / 3
+    @ViewBuilder private func card(_ shot: ShotRecord?, width: CGFloat, aspect: CGFloat) -> some View {
+        let height = width * aspect
         ZStack {
             if let shot, let image = controller.reviewImage(for: shot) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable()
             } else {
                 DirectorColor.bgSurface
                 ProgressView()

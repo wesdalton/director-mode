@@ -14,7 +14,7 @@ struct FrameEditorView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let imageWidth = imageWidth(for: geo.size)
+            let imageWidth = imageWidth(for: geo.size, aspect: photoAspect)
             ScrollView {
                 content(imageWidth: imageWidth)
                     .padding(.horizontal, Spacing.inset)
@@ -29,10 +29,16 @@ struct FrameEditorView: View {
         .background(DirectorColor.bgApp)
     }
 
-    private func imageWidth(for size: CGSize) -> CGFloat {
+    /// Height ÷ width of the actual reference photo (3:4 portrait is 4/3).
+    private var photoAspect: CGFloat {
+        guard let d = controller.draft, d.size.width > 0, d.size.height > 0 else { return 4 / 3 }
+        return d.size.height / d.size.width
+    }
+
+    private func imageWidth(for size: CGSize, aspect: CGFloat) -> CGFloat {
         if typeSize.isAccessibilitySize { return min(240, (size.width - 2 * Spacing.inset) / (1 + 2 * margin)) }
         let reserved: CGFloat = 372
-        let byHeight = (size.height - reserved) / (1 + 2 * margin) * 3 / 4
+        let byHeight = (size.height - reserved) / (1 + 2 * margin) / aspect
         let byWidth = (size.width - 2 * Spacing.inset) / (1 + 2 * margin)
         return max(150, min(260, byHeight, byWidth))
     }
@@ -105,7 +111,8 @@ struct FrameEditorView: View {
     // MARK: Canvas
 
     @ViewBuilder private func canvas(_ draft: FrameDraft, imageWidth: CGFloat) -> some View {
-        let imageHeight = imageWidth * 4 / 3
+        // The photo box uses the photo's own proportions, so the starting frame sits on its four corners.
+        let imageHeight = imageWidth * (draft.size.height / max(draft.size.width, 1))
         let panel = CGSize(width: imageWidth * (1 + 2 * margin), height: imageHeight * (1 + 2 * margin))
         let map = CanonicalMapping(imageSize: draft.size, viewSize: CGSize(width: imageWidth, height: imageHeight),
                                    origin: CGPoint(x: imageWidth * margin, y: imageHeight * margin))
@@ -139,13 +146,12 @@ struct FrameEditorView: View {
     @ViewBuilder private func referenceImage(width: CGFloat, height: CGFloat) -> some View {
         Group {
             if let shot = controller.state.currentShot, let image = controller.reviewImage(for: shot) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable()
             } else {
                 DirectorColor.bgSurface
             }
         }
         .frame(width: width, height: height)
-        .clipped()
         .accessibilityHidden(true)
     }
 
@@ -171,7 +177,7 @@ struct FrameEditorView: View {
                     session = DragSession(start: current.frame, mode: mode)
                 }
                 guard let s = session, let mode = s.mode else { return }
-                let delta = Point2(x: value.translation.width / map.scale, y: value.translation.height / map.scale)
+                let delta = map.imageDelta(value.translation)
                 switch mode {
                 case .corner(let index, let startCorner):
                     controller.updateDraftFrame(FrameGeometry.resized(s.start, cornerIndex: index, dragTo: startCorner + delta, in: current.size))

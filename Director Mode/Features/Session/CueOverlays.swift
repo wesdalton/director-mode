@@ -1,15 +1,17 @@
 import SwiftUI
 
-/// Maps canonical image pixels into a viewport of the same 3:4 aspect.
+/// Maps image pixels onto a view rectangle: the image's four corners land exactly on the view's corners.
 struct CanonicalMapping {
     var imageSize: ImageSize
     var viewSize: CGSize
     var origin: CGPoint = .zero
 
-    var scale: CGFloat { viewSize.width / imageSize.width }
+    var scaleX: CGFloat { viewSize.width / imageSize.width }
+    var scaleY: CGFloat { viewSize.height / imageSize.height }
 
-    func point(_ p: Point2) -> CGPoint { CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale) }
-    func image(_ p: CGPoint) -> Point2 { Point2(x: (p.x - origin.x) / scale, y: (p.y - origin.y) / scale) }
+    func point(_ p: Point2) -> CGPoint { CGPoint(x: origin.x + p.x * scaleX, y: origin.y + p.y * scaleY) }
+    func image(_ p: CGPoint) -> Point2 { Point2(x: (p.x - origin.x) / scaleX, y: (p.y - origin.y) / scaleY) }
+    func imageDelta(_ d: CGSize) -> Point2 { Point2(x: d.width / scaleX, y: d.height / scaleY) }
 
     func corners(_ frame: FrameTransform) -> [CGPoint] {
         FrameGeometry.corners(of: frame, in: imageSize).map(point)
