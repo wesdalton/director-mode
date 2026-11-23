@@ -1,0 +1,90 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+
+enum CameraPreviewContent {
+    case live(AVCaptureSession)
+    case rendered(PreviewRenderer)
+}
+
+/// Photographer camera seam: the live adapter uses AVFoundation/Vision/CoreMotion; demo builds
+/// substitute a labeled synthetic camera. Session code never sees AVCaptureSession directly.
+@MainActor
+protocol PhotographerCamera: AnyObject {
+    var capabilities: CameraCapabilities? { get }
+    var previewContent: CameraPreviewContent { get }
+    var latestRoll: RollSample? { get }
+    func start(previewSink: @escaping @Sendable (PreviewHeader, Data) -> Void,
+               poseSink: @escaping @Sendable (PoseSample) -> Void,
+               interruption: @escaping @Sendable (Bool) -> Void) async throws
+    func stop()
+    func capture(flash: Bool) async throws -> CapturedStill
+    func setZoom(twoX: Bool) async -> Bool
+    func setPoseSampling(_ enabled: Bool)
+    func setPreviewStreaming(_ enabled: Bool)
+    func newMediaEpoch()
+    func focus(at devicePoint: CGPoint)
+    /// People in a captured still, normalized coordinates.
+    func detectPeople(in still: CapturedStill) async -> [PersonPose]
+}
+
+@MainActor
+final class LivePhotographerCamera: PhotographerCamera {
+    private let service = CaptureService()
+    private let motion = MotionService()
+    private var processor: FrameProcessor?
+    private var epoch: UInt32 = 1
+    private(set) var capabilities: CameraCapabilities?
+
+    var previewContent: CameraPreviewContent { .live(service.session) }
+    var latestRoll: RollSample? { motion.latest }
+
+    func start(previewSink: @escaping @Sendable (PreviewHeader, Data) -> Void,
+               poseSink: @escaping @Sendable (PoseSample) -> Void,
+               interruption: @escaping @Sendable (Bool) -> Void) async throws {
+        guard await CameraPermission.request() else { throw CameraError.notAuthorized }
+        capabilities = try await service.configure()
+        let processor = FrameProcessor(onPreview: previewSink, onPose: poseSink)
+        self.processor = processor
+        service.setFrameSink { buffer in processor.process(buffer) }
+        service.setInterruptionHandler(interruption)
+        service.start()
+        motion.start()
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    func stop() {
+        service.setFrameSink(nil)
+        service.stop()
+        motion.stop()
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    func capture(flash: Bool) async throws -> CapturedStill { try await service.capturePhoto(flash: flash) }
+
+    func setZoom(twoX: Bool) async -> Bool {
+        let ok = await service.setZoom(twoX ? 2 : 1)
+        if ok { newMediaEpoch() }
+        return ok
+    }
+
+    func setPoseSampling(_ enabled: Bool) { processor?.update { $0.poseEnabled = enabled } }
+    func setPreviewStreaming(_ enabled: Bool) { processor?.update { $0.previewEnabled = enabled } }
+
+    func newMediaEpoch() {
+        epoch &+= 1
+        let e = epoch
+        processor?.update { $0.mediaEpoch = e }
+    }
+
+    func focus(at devicePoint: CGPoint) { service.focus(at: devicePoint) }
+
+    func detectPeople(in still: CapturedStill) async -> [PersonPose] {
+        await Self.detect(still.data)
+    }
+
+    @concurrent
+    private static func detect(_ data: Data) async -> [PersonPose] {
+        PoseDetector.detect(imageData: data)
+    }
+}

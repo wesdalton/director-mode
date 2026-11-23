@@ -1,0 +1,274 @@
+import SwiftUI
+import UIKit
+
+extension SessionController {
+    // MARK: Camera
+
+    func startCamera() async {
+        guard let camera else { return }
+        cameraError = nil
+        do {
+            try await camera.start(
+                previewSink: link.previewSink,
+                poseSink: { [weak self] sample in Task { @MainActor in self?.handlePose(sample) } },
+                interruption: { [weak self] interrupted in Task { @MainActor in self?.cameraInterrupted = interrupted } }
+            )
+            capabilities = camera.capabilities
+            if let id = camera.capabilities?.configurationID { cameraConfigurationID = id }
+            camera.setPoseSampling(state.activeInstruction != nil)
+        } catch let error as CameraError {
+            cameraError = error
+        } catch {
+            cameraError = .unavailable
+        }
+    }
+
+    var shutterDisabledReason: String? {
+        if cameraError != nil { return "Camera unavailable" }
+        if cameraInterrupted { return "Camera paused" }
+        if !linkAvailable && !isDemo { return "Reconnecting to \(partnerName)…" }
+        return SessionCopy.shutterDisabledReason(state, captureInFlight: captureInFlight)
+    }
+
+    var canCapture: Bool {
+        guard localRole == .photographer, shutterDisabledReason == nil, let authority else { return false }
+        if case .success = authority.captureAvailability { return true }
+        return false
+    }
+
+    var zoomDisabledReason: String? {
+        if capabilities?.supportsTwoX != true { return "2× isn't available on this camera" }
+        if captureInFlight { return "Taking photo…" }
+        return SessionCopy.zoomDisabledReason(state)
+    }
+
+    var flashDisabledReason: String? {
+        capabilities?.hasFlash == true ? nil : "This camera has no flash"
+    }
+
+    func toggleFlash() {
+        guard flashDisabledReason == nil else { return }
+        flashOn.toggle()
+    }
+
+    func toggleZoom() {
+        guard zoomDisabledReason == nil, let camera else { return }
+        let target = !zoomTwoX
+        Task {
+            if await camera.setZoom(twoX: target) {
+                zoomTwoX = target
+                // A zoom change is a new camera configuration; later references record it.
+                cameraConfigurationID = CameraConfigurationID()
+            }
+        }
+    }
+
+    func focus(at devicePoint: CGPoint) { camera?.focus(at: devicePoint) }
+
+    // MARK: Capture transaction (§12.2)
+
+    func capture() {
+        guard canCapture, var authority, let camera else { return }
+        guard authority.beginCapture() else { return }
+        self.authority = authority
+        onCaptureStarted?()
+        captureInFlight = true
+        let outcome: GuidanceOutcome = state.activeInstruction == nil ? .undirected : (guidance?.allMatched == true ? .matched : .capturedEarly)
+        let instructionID = state.activeInstruction?.id
+        let roll = camera.latestRoll?.roll
+        let configuration = cameraConfigurationID
+        let session = state.sessionID
+        let flash = flashOn && capabilities?.hasFlash == true
+        captureFlash = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            captureFlash = false
+        }
+        Task {
+            do {
+                let still = try await camera.capture(flash: flash)
+                guard let (reviewData, rw, rh) = await Self.makeReview(still.data) else { throw CameraError.captureFailed }
+                let people = await camera.detectPeople(in: still)
+                let original = try await vault.store(still.data, asset: AssetID(), kind: .original, uti: still.uti,
+                                                     width: still.width, height: still.height, session: session)
+                let review = try await vault.store(reviewData, asset: AssetID(), kind: .review, uti: "public.jpeg",
+                                                   width: rw, height: rh, session: session)
+                let reviewSize = ImageSize(width: Double(rw), height: Double(rh))
+                let observation = people.max { $0.observation(in: reviewSize).size < $1.observation(in: reviewSize).size }?
+                    .observation(in: reviewSize)
+                availableOriginals.insert(original.assetID)
+                let shot = ShotRecord(id: ShotID(), number: 0, capturedAt: now(), decision: .unreviewed, decisionRevision: 0,
+                                      guidanceOutcome: outcome, instructionID: instructionID, cameraConfigurationID: configuration,
+                                      original: original, review: review, referenceObservation: observation, referenceRoll: roll)
+                guard var a = self.authority, let event = a.commitCapture(shot, now: now()) else {
+                    // The session ended while capturing: the photo is excluded and its pixels are removed.
+                    await vault.deleteAsset(original, session: session)
+                    await vault.deleteAsset(review, session: session)
+                    self.authority?.failCapture()
+                    captureInFlight = false
+                    return
+                }
+                self.authority = a
+                captureInFlight = false
+                if let image = await vault.image(review, session: session, maxPixel: 1440) { reviewImages[shot.id] = image }
+                broadcast([event])
+                guard case .shotCaptured(let committed) = event.event else { return }
+                enqueueSend(committed.id, committed.review)
+                enqueueSend(committed.id, committed.original)
+            } catch let error as VaultError where error == .diskFull {
+                self.authority?.failCapture()
+                captureInFlight = false
+                show(Toast(icon: .alert, message: "Not enough space to keep this photo.", duration: nil))
+            } catch {
+                self.authority?.failCapture()
+                captureInFlight = false
+                show(Toast(icon: .alert, message: "Couldn't take the photo. Try again."))
+            }
+        }
+    }
+
+    @concurrent
+    nonisolated static func makeReview(_ data: Data) async -> (Data, Int, Int)? {
+        ImageTools.reviewDerivative(from: data)
+    }
+
+    // MARK: Media transfer (Photographer → Subject)
+
+    func enqueueSend(_ shotID: ShotID, _ descriptor: MediaDescriptor) {
+        unacknowledged[descriptor.assetID] = (shotID, descriptor)
+        let previous = mediaQueue
+        let session = state.sessionID
+        mediaQueue = Task { [weak self] in
+            await previous?.value
+            guard let self, let data = await self.vault.data(descriptor, session: session) else { return }
+            guard self.unacknowledged[descriptor.assetID] != nil else { return }
+            self.link.send(.mediaManifest(shotID: shotID, media: descriptor))
+            _ = await self.link.sendResource(assetID: descriptor.assetID, data: data)
+        }
+    }
+
+    func handleReceipt(_ asset: AssetID, sha: String) {
+        guard localRole == .photographer, let (shotID, descriptor) = unacknowledged[asset], descriptor.sha256 == sha else { return }
+        unacknowledged.removeValue(forKey: asset)
+        if descriptor.kind == .review, var authority, let event = authority.markReviewAvailable(shotID, now: Date()) {
+            self.authority = authority
+            broadcast([event])
+        }
+    }
+
+    // MARK: Commands from the Subject
+
+    func handleCommand(_ envelope: CommandEnvelope) {
+        guard var authority else { return }
+        let (outcome, events) = authority.handle(envelope.command, operationID: envelope.operationID, actor: .subject, now: Date())
+        self.authority = authority
+        broadcast(events)
+        link.send(.commandResult(operationID: envelope.operationID, outcome: outcome))
+    }
+
+    // MARK: Guidance (§14)
+
+    func instructionChanged() {
+        trackedAnchor = nil
+        sizeHistory = []
+        lastMeasurement = nil
+        guidanceState = GuidanceReducer.State()
+        guidance = nil
+        if let instruction = state.activeInstruction {
+            guidanceReducer = GuidanceReducer(instruction: instruction)
+            trackedAnchor = instruction.referenceObservation.anchor
+            camera?.setPoseSampling(true)
+            if localRole == .subject {
+                show(Toast(icon: .circleCheck, message: "Sent to \(partnerName)"))
+            }
+        } else {
+            guidanceReducer = nil
+            camera?.setPoseSampling(false)
+            if localRole == .photographer { link.send(.guidanceCleared) }
+        }
+    }
+
+    func revokeGuidanceOnPhotographer() {
+        guard localRole == .photographer, guidanceReducer != nil else { return }
+        guidanceState = GuidanceReducer.State()
+        trackedAnchor = state.activeInstruction?.referenceObservation.anchor
+        sizeHistory = []
+        if var g = guidance {
+            g.allMatched = false
+            g.reliable = false
+            g.issue = .livePaused
+            g.liveFrame = nil
+            guidance = g
+            link.send(.guidance(g))
+        }
+    }
+
+    func handlePose(_ sample: PoseSample) {
+        guard localRole == .photographer, let reducer = guidanceReducer, let instruction = state.activeInstruction,
+              foreground, !partnerPaused else { return }
+        let size = instruction.imageSize
+        let observations = sample.persons.map { $0.observation(in: size) }
+        let predicted = trackedAnchor ?? instruction.referenceObservation.anchor
+        let ranked = observations.sorted { ($0.anchor - predicted).length < ($1.anchor - predicted).length }
+        var issue: GuidanceIssue?
+        var chosen = ranked.first
+        if ranked.count > 1, let a = ranked.first, let b = ranked.dropFirst().first {
+            let da = (a.anchor - predicted).length, db = (b.anchor - predicted).length
+            if db < da * 1.3 { issue = .multiplePeople; chosen = nil }
+        }
+        if let c = chosen, c.quality < PoseDetector.minimumJointConfidence.asDouble { chosen = nil; issue = .findingSubject }
+        if chosen == nil, issue == nil { issue = .findingSubject }
+
+        var scaleObservable = false
+        var magnification: Double?
+        if let c = chosen {
+            trackedAnchor = c.anchor
+            sizeHistory.append(c.size)
+            if sizeHistory.count > 5 { sizeHistory.removeFirst() }
+            let mean = sizeHistory.reduce(0, +) / Double(sizeHistory.count)
+            let variance = sizeHistory.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(sizeHistory.count)
+            let relativeSpread = mean > 0 ? variance.squareRoot() / mean : 1
+            // Positive observability: confident shoulders with a stable apparent size over recent samples.
+            scaleObservable = c.quality >= 0.3 && sizeHistory.count >= 3 && relativeSpread < 0.1
+            magnification = instruction.referenceObservation.size > 0 ? c.size / instruction.referenceObservation.size : nil
+            if !scaleObservable, instruction.dimensions.contains(.distance) { issue = issue ?? .holdSteady }
+        } else {
+            sizeHistory = []
+        }
+        let roll = camera?.latestRoll
+        let measurement = GuidanceMeasurement(frameTime: sample.time, magnification: magnification, anchor: chosen?.anchor,
+                                              subjectReliable: chosen != nil, scaleObservable: scaleObservable,
+                                              roll: roll?.roll, rollTime: roll?.time, subjectIssue: issue)
+        lastMeasurement = measurement
+        #if DEBUG
+        poseDebug = "\(sample.persons.count) people · q \(String(format: "%.2f", chosen?.quality ?? 0)) · \(sample.imageWidth)×\(sample.imageHeight)"
+            + (magnification.map { String(format: " · k %.2f", $0) } ?? "") + (scaleObservable ? "" : " · scale?")
+        #endif
+        let (s, snapshot) = reducer.reduce(guidanceState, measurement: measurement, now: ProcessInfo.processInfo.systemUptime)
+        guidanceState = s
+        publishGuidance(snapshot, force: false)
+    }
+
+    func publishGuidance(_ snapshot: GuidanceSnapshot, force: Bool) {
+        let previous = guidance
+        guidance = snapshot
+        announceGuidanceTransition(wasMatched: previous?.allMatched ?? false, previousCompleted: previous?.completed.count ?? 0, snapshot: snapshot)
+        let now = ProcessInfo.processInfo.systemUptime
+        let changedGate = previous?.allMatched != snapshot.allMatched || previous?.completed != snapshot.completed
+            || previous?.activeDimension != snapshot.activeDimension || previous?.reliable != snapshot.reliable
+        if force || changedGate || now - lastGuidanceSent >= 0.1 {
+            lastGuidanceSent = now
+            link.send(.guidance(snapshot))
+        }
+    }
+
+    func announceGuidanceTransition(wasMatched: Bool, previousCompleted: Int, snapshot: GuidanceSnapshot) {
+        if snapshot.allMatched && !wasMatched {
+            if profile.hapticsEnabled { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+            AccessibilityNotification.Announcement(localRole == .photographer ? "Matched. Take the shot." : "\(partnerName) matched your frame").post()
+        } else if snapshot.completed.count > previousCompleted {
+            if profile.hapticsEnabled { UISelectionFeedbackGenerator().selectionChanged() }
+            AccessibilityNotification.Announcement("Matched. \(snapshot.cueText)").post()
+        }
+    }
+}

@@ -1,0 +1,162 @@
+import SwiftUI
+import UIKit
+
+extension SessionController {
+    // MARK: Incoming media (Subject)
+
+    func beginIncoming(shotID: ShotID, media: MediaDescriptor) async {
+        guard state.shot(shotID) != nil || state.lifecycle == .active else { return }
+        do {
+            try await vault.beginIncoming(media, session: state.sessionID)
+        } catch {
+            // Bounded rejection: oversized or invalid declarations are never allocated.
+        }
+    }
+
+    func receiveChunk(_ asset: AssetID, offset: UInt64, data: Data) async {
+        do {
+            guard let (descriptor, _) = try await vault.appendIncoming(asset, offset: offset, data: data) else { return }
+            if descriptor.kind == .review, let shot = state.shots.first(where: { $0.review.assetID == descriptor.assetID }) {
+                if let image = await vault.image(descriptor, session: state.sessionID, maxPixel: 1440) { reviewImages[shot.id] = image }
+            }
+            if descriptor.kind == .original { availableOriginals.insert(descriptor.assetID) }
+            // Durable receipt only after hash verification and atomic commit.
+            link.send(.durableReceipt(assetID: descriptor.assetID, sha256: descriptor.sha256))
+            resumeAwaitingExports()
+        } catch VaultError.diskFull {
+            show(Toast(icon: .alert, message: "Not enough space to keep this photo.", duration: nil))
+        } catch {
+            await vault.cancelIncoming(asset)
+        }
+    }
+
+    func loadLocalAvailability() async {
+        for shot in state.shots {
+            if await vault.exists(shot.original, session: state.sessionID) { availableOriginals.insert(shot.original.assetID) }
+            if reviewImages[shot.id] == nil, let image = await vault.image(shot.review, session: state.sessionID, maxPixel: 1440) {
+                reviewImages[shot.id] = image
+            }
+        }
+    }
+
+    func reviewImage(for shot: ShotRecord) -> UIImage? { reviewImages[shot.id] }
+
+    var lastKeptImage: UIImage? {
+        state.keptShots.last.flatMap { reviewImages[$0.id] }
+    }
+
+    // MARK: Framing draft (§7.6)
+
+    func makeDraft(for shot: ShotRecord) {
+        let size = ImageSize(width: Double(shot.review.pixelWidth), height: Double(shot.review.pixelHeight))
+        draft = FrameDraft(shotID: shot.id, size: size, reference: shot.referenceObservation, frame: .identity(for: size))
+        let detector = personDetector
+        let session = state.sessionID
+        let review = shot.review
+        Task {
+            guard let data = await vault.data(review, session: session) else {
+                draft?.detectionFinished = true
+                return
+            }
+            let poses = await detector(data)
+            guard draft?.shotID == shot.id else { return }
+            let candidates = poses.enumerated().map { PersonCandidate(id: $0.offset, observation: $0.element.observation(in: size)) }
+                .filter { $0.observation.quality >= AutoFrame.minimumQuality }
+            draft?.candidates = candidates
+            draft?.detectionFinished = true
+            if draft?.reference == nil, candidates.count == 1 { draft?.reference = candidates[0].observation }
+            if candidates.count > 1, let photographerPick = shot.referenceObservation {
+                // Default to the person the Photographer measured, but let the Subject tap another.
+                draft?.reference = candidates.min { ($0.observation.anchor - photographerPick.anchor).length < ($1.observation.anchor - photographerPick.anchor).length }?.observation
+            }
+        }
+    }
+
+    func updateDraftFrame(_ frame: FrameTransform) {
+        guard var d = draft else { return }
+        d.frame = FrameGeometry.clamped(frame, in: d.size)
+        d.message = nil
+        draft = d
+    }
+
+    func removeDirection(_ dimension: CueDimension) {
+        guard var d = draft else { return }
+        switch d.plan.removing(dimension) {
+        case .success(let frame):
+            d.frame = frame
+            d.message = nil
+        case .failure(.outOfBounds):
+            d.message = "Adjust the frame before removing this direction."
+        case .failure(.notRequested):
+            break
+        }
+        draft = d
+        AccessibilityNotification.Announcement(d.message ?? "Removed. \(d.plan.chips.count) directions left").post()
+    }
+
+    func autoFrame(selecting candidate: Int? = nil) {
+        guard var d = draft else { return }
+        switch AutoFrame.suggest(candidates: d.candidates, selected: candidate, size: d.size) {
+        case .frame(let frame):
+            if let candidate, let pick = d.candidates.first(where: { $0.id == candidate }) { d.reference = pick.observation }
+            else if d.candidates.count == 1 { d.reference = d.candidates[0].observation }
+            d.frame = frame
+            d.selectingCandidate = false
+            d.message = nil
+        case .chooseCandidate:
+            d.selectingCandidate = true
+            d.message = "Tap the person to frame"
+        case .noPerson:
+            d.message = "Couldn't find a person. Adjust the frame yourself."
+        }
+        draft = d
+    }
+
+    func selectReference(_ candidate: PersonCandidate) {
+        guard var d = draft else { return }
+        d.reference = candidate.observation
+        d.selectingCandidate = false
+        d.message = nil
+        draft = d
+    }
+
+    var sendDisabledReason: String? {
+        guard let d = draft else { return "No shot to frame" }
+        if pending != nil { return "Sending…" }
+        if !linkAvailable && !isDemo { return "Reconnecting to \(partner.name)…" }
+        if !d.plan.hasMeaningfulChange { return "Change the frame to send directions" }
+        if !FrameGeometry.isWithinBounds(d.frame, in: d.size) { return "Adjust the frame to fit" }
+        guard let reference = d.reference else {
+            return d.detectionFinished ? "Couldn't find a person to guide. Shoot again with no changes." : "Finding the person in this shot…"
+        }
+        let a = reference.anchor
+        let aStar = FrameGeometry.targetAnchor(for: a, frame: d.frame, in: d.size)
+        if aStar.x < 0 || aStar.x > d.size.width || aStar.y < 0 || aStar.y > d.size.height {
+            return "Keep the person inside the new frame"
+        }
+        return nil
+    }
+
+    func sendInstruction() {
+        guard sendDisabledReason == nil, let d = draft, let reference = d.reference, let shot = state.currentShot, shot.id == d.shotID else { return }
+        let instruction = d.plan.makeInstruction(id: InstructionID(), revision: state.latestInstructionRevision + 1, shot: shot,
+                                                 observation: reference, referenceRoll: shot.referenceRoll ?? 0)
+        submit(.sendInstruction(instruction))
+    }
+
+    /// Fresh, confident and preview-current match as seen on the Subject (§14.4).
+    var subjectSeesMatch: Bool {
+        guard let g = guidance, g.allMatched else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        return now - guidanceReceivedUptime <= 0.5 && previewRenderer.age <= 0.5
+    }
+
+    func dismissTeaching() {
+        showTeaching = false
+        profile.teachingSeenVersion = ProfileStore.onboardingVersion
+    }
+
+    func sendProfileName(_ name: String) {
+        link.send(.profileUpdate(name: name))
+    }
+}

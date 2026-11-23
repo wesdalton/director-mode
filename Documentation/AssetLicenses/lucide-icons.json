@@ -1,0 +1,264 @@
+{
+  "license": "ISC (Lucide); see LICENSE-lucide.txt",
+  "stroke_width": 1.75,
+  "icons": [
+    {
+      "asset": "icon-house",
+      "lucide": "house",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "75e8ad2796f84d1ff82eea4c47a00d8782a9ad5d928909a5b87b2cfbc5f22417"
+    },
+    {
+      "asset": "icon-history",
+      "lucide": "rotate-ccw-clock",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "174265ac4a561109fa10d2b68976b7750b4a643de0ba04d05c0a3577ea518ee3"
+    },
+    {
+      "asset": "icon-settings",
+      "lucide": "settings",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "b14300482be71f31e9803ef6baf138c3e0c1a08cb88e787fd7434a172fd4a008"
+    },
+    {
+      "asset": "icon-zap",
+      "lucide": "zap",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "717914b6cca16ad7d1e2df8ce2672ca77c3218bf529320b3955be949ad43db41"
+    },
+    {
+      "asset": "icon-zap-off",
+      "lucide": "zap-off",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "c3aafabd38867d1df89dabc163c1baa42ec9dfe8fb5a1d90dafe5dccb0830293"
+    },
+    {
+      "asset": "icon-x",
+      "lucide": "x",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "fff013469a07053ce98c6d175c4174201006783367599dff401ab4659f0e8961"
+    },
+    {
+      "asset": "icon-check",
+      "lucide": "check",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "c5676a737fc30ffef14fc54569a7abfc80adea79a82e4222aaee14b77087f894"
+    },
+    {
+      "asset": "icon-trash-2",
+      "lucide": "trash",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "a349003de309dfda8df88071cbd6de5dd1757422e5701c893ad62fe4320bae70"
+    },
+    {
+      "asset": "icon-chevron-left",
+      "lucide": "chevron-left",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "41ea9ea0ebfdcd1277ce87ab18c97dfabb07711008d02005b3ae08777d2b4269"
+    },
+    {
+      "asset": "icon-chevron-right",
+      "lucide": "chevron-right",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "84af21c3c277f843fba43a70a3559b8a70c92a46a4a71ecafd6b95fd5656f61a"
+    },
+    {
+      "asset": "icon-share",
+      "lucide": "share",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "156b3b1a91a68ad0bb5dc9470e1c506f71f510090cd9daeff5bb311c17f8da09"
+    },
+    {
+      "asset": "icon-download",
+      "lucide": "download",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "4b0e73023575586b73a8167e93508cf4eb9718719df50607a7d16bbaa8f8eeb9"
+    },
+    {
+      "asset": "icon-qr-code",
+      "lucide": "qr-code",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "9a7f20d72c206beefa9ad890528433e8e7be7fd10000fd3b0e7c419ae62fd3c0"
+    },
+    {
+      "asset": "icon-scan-line",
+      "lucide": "scan-line",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "2148c693b12c0abdc65b92005da6e0a3bcbb2f3b7944796a90ffc0da83645a78"
+    },
+    {
+      "asset": "icon-signal",
+      "lucide": "signal",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "4d5fd89764c301158d365dbbb655d081f7ed6ea41de24e9092f9e54dd595e5c7"
+    },
+    {
+      "asset": "icon-arrow-up",
+      "lucide": "arrow-up",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "15586379a4eadea534c1faea0913eae76c6071c9ca9cd227539cb069c66b5eab"
+    },
+    {
+      "asset": "icon-footprints",
+      "lucide": "footprints",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "0f633d761a875a875ed82bfd0d203e3efd568a058d00e2af6df1719178f99afb"
+    },
+    {
+      "asset": "icon-rotate-cw",
+      "lucide": "rotate-cw",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "012ad590a80ae9768fadfb07936a7da54dadd2ad8a6544502bcf568bc2f72099"
+    },
+    {
+      "asset": "icon-wand-sparkles",
+      "lucide": "wand-sparkles",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "8fffbf87048da276454b684a64c9d214ac4ab4b5d9e2a24dadbac7cd3f5629cb"
+    },
+    {
+      "asset": "icon-circle-check",
+      "lucide": "circle-check",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "6c18140a6f1bcf05d0f67025d7972134d597c3bf9c7f13cd973466775ef45109"
+    },
+    {
+      "asset": "icon-undo-2",
+      "lucide": "undo-2",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "b85526c8c15bcd6241af1fe82281615e6b62a37de74787a4def7953bf9c9a958"
+    },
+    {
+      "asset": "icon-wifi",
+      "lucide": "wifi",
+      "source": "hifi-build/icon-provenance.json",
+      "sha256": "bf1f7e8aba0cda19e5f69714844fa2710889bdae8cf83e2f6a4932ed81475bff"
+    },
+    {
+      "asset": "icon-arrow-down",
+      "lucide": "arrow-down",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "a7aea7af816f790caabfaf93aa29f56d881afb12db3f7c8e59f967d82d500887"
+    },
+    {
+      "asset": "icon-arrow-left",
+      "lucide": "arrow-left",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "29ea54b4661e77f1cb988197212ce8c25b439d8519734306a3defe9f7451979b"
+    },
+    {
+      "asset": "icon-arrow-right",
+      "lucide": "arrow-right",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "64d0de267fca961a142941fafa4bb5430accb4ce8beb7e10a1cd4b7502beb028"
+    },
+    {
+      "asset": "icon-camera",
+      "lucide": "camera",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "28583173b4052b4fcd8831c190006707bcd96efe21fc2350e2fef5844e6a7cc2"
+    },
+    {
+      "asset": "icon-circle-alert",
+      "lucide": "circle-alert",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "1573f943f400e9ae0b2551846d75144eeb4ef8fefabdec54adaee067b2a1fb3e"
+    },
+    {
+      "asset": "icon-hand",
+      "lucide": "hand",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "208e4bcba3e6df7c368553c449cb6a3e1d105d2e0f73cd0baf05cfcd8e212cf7"
+    },
+    {
+      "asset": "icon-image",
+      "lucide": "image",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "b2fce8492f26a8ae0a486532c4f6becbd55e61ac8f5395d7f62294547d394a11"
+    },
+    {
+      "asset": "icon-info",
+      "lucide": "info",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "60ca9a84f5a691cddbdaab439c4cea47281e8bb3e26cb31187415b37f5552a9f"
+    },
+    {
+      "asset": "icon-loader-circle",
+      "lucide": "loader-circle",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "2eeeb062cde67f76fab505678d59388f80d7df155845d7f90baeb39ed082bb2a"
+    },
+    {
+      "asset": "icon-lock",
+      "lucide": "lock",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "8579e32f50b0e934a310abc708f46317bd3b478622490c17361008ac2f14122c"
+    },
+    {
+      "asset": "icon-minus",
+      "lucide": "minus",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "f4ab10fd3570e45917be9ca7f2ff6e2757bda70d337a7780330959cad892716e"
+    },
+    {
+      "asset": "icon-move",
+      "lucide": "move",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "5e98e2bf8fea69c9994fc40f5ce214ae7586dddb725e433e51cc2d4af21d423a"
+    },
+    {
+      "asset": "icon-plus",
+      "lucide": "plus",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "aa4f6d72554a3f52ac49770901f3da09a2fc74220bc3fa6d2fbacea032912300"
+    },
+    {
+      "asset": "icon-refresh-cw",
+      "lucide": "refresh-cw",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "88d3aa9eccff95518ca3b54c80d08e0654a95a3c12a12739979037e728736136"
+    },
+    {
+      "asset": "icon-rotate-ccw",
+      "lucide": "rotate-ccw",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "6b0484a3d63a5a085730ef3c590e2eb7f83627cfeb004ec93240853480a74edd"
+    },
+    {
+      "asset": "icon-scan-face",
+      "lucide": "scan-face",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "be2357a90a4cf66e7b246939b640dcc826caeb154130a7ce8ce18c818a097664"
+    },
+    {
+      "asset": "icon-sparkles",
+      "lucide": "sparkles",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "086e7780ea30c15d90936c30afebd479ff0477fc81ca9b9200b0c6503717948f"
+    },
+    {
+      "asset": "icon-triangle-alert",
+      "lucide": "triangle-alert",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "45f1bfdc5c465b6231e4a25869dd1be8a2b3975dce7979433931d5294ae93a48"
+    },
+    {
+      "asset": "icon-user",
+      "lucide": "user",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "b7ac24a35f2dd310f93cbcf413e0999df077f230275ffa5e25358cb6ebab8423"
+    },
+    {
+      "asset": "icon-users",
+      "lucide": "users",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "f78caa953e8e82f664cbbff83fdec89ef43be3b285628b021e0f6cf749919ab3"
+    },
+    {
+      "asset": "icon-wifi-off",
+      "lucide": "wifi-off",
+      "source": "lucide-static@0.555.0 (unpkg)",
+      "sha256": "0839ed01a30a03cfcc2abb75dce391b3762bce517450e145e6b77bc0eb057718"
+    }
+  ]
+}
