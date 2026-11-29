@@ -4,7 +4,8 @@ enum WireProtocol {
     static let major: UInt16 = 1
     static let minor: UInt16 = 0
     static let bonjourType = "_director._tcp"
-    static let maxControlBytes = 64 * 1024
+    /// Large enough for a full-session snapshot (~1 KB per shot) with headroom.
+    static let maxControlBytes = 448 * 1024
     static let maxPreviewBytes = 512 * 1024
     static let chunkSize = 64 * 1024
     static let maxChunkFrameBytes = chunkSize + 64
@@ -77,6 +78,8 @@ enum ControlMessage: Codable, Sendable, Equatable {
     case guidanceCleared
     case mediaManifest(shotID: ShotID, media: MediaDescriptor)
     case durableReceipt(assetID: AssetID, sha256: String)
+    /// The receiver couldn't commit this asset; the sender should resend it.
+    case mediaNack(assetID: AssetID)
     case exportRequest(ExportRequest)
     case exportConsent(batchID: BatchID, accepted: Bool)
     case exportReceipt(ExportReceipt)

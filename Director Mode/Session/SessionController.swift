@@ -26,6 +26,11 @@ enum ToastAction: Equatable {
     }
 }
 
+enum MediaInboxItem: Sendable {
+    case manifest(ShotID, MediaDescriptor)
+    case chunk(AssetID, UInt64, Data)
+}
+
 struct PendingCommand: Equatable {
     var operationID: OperationID
     var command: SessionCommand
@@ -106,6 +111,11 @@ final class SessionController: Identifiable {
     @ObservationIgnored var sizeHistory: [Double] = []
     @ObservationIgnored var unacknowledged: [AssetID: (ShotID, MediaDescriptor)] = [:]
     @ObservationIgnored var mediaQueue: Task<Void, Never>?
+    /// Manifests and chunks are handled strictly in arrival order by one consumer.
+    @ObservationIgnored var mediaInbox: AsyncStream<MediaInboxItem>.Continuation?
+    @ObservationIgnored var mediaInboxTask: Task<Void, Never>?
+    @ObservationIgnored var nackCounts: [AssetID: Int] = [:]
+    @ObservationIgnored var lastReplayRequest: (sequence: UInt64, at: Double)?
     @ObservationIgnored var linkGeneration = 0
     @ObservationIgnored var savingBatches: Set<BatchID> = []
     @ObservationIgnored var pendingReceipts: [BatchID: [ExportReceipt]] = [:]
@@ -140,6 +150,17 @@ final class SessionController: Identifiable {
         showRoleToast = state.role(of: localPeer) == .photographer
         if localRole == .photographer { authority = SessionAuthority(state: state) }
         link.onEvent = { [weak self] event in self?.handle(event) }
+        let (stream, continuation) = AsyncStream<MediaInboxItem>.makeStream()
+        mediaInbox = continuation
+        mediaInboxTask = Task { [weak self] in
+            for await item in stream {
+                guard let self else { return }
+                switch item {
+                case .manifest(let shotID, let media): await self.beginIncoming(shotID: shotID, media: media)
+                case .chunk(let asset, let offset, let data): await self.receiveChunk(asset, offset: offset, data: data)
+                }
+            }
+        }
         if let live = link as? LiveSessionLink {
             live.lastSequenceProvider = { [weak self] in self?.state.sequence ?? 0 }
         }
@@ -173,7 +194,7 @@ final class SessionController: Identifiable {
             previewRenderer.enqueue(header: header, jpeg: jpeg)
         case .chunk(let asset, let offset, let data):
             guard localRole == .subject else { return }
-            Task { await receiveChunk(asset, offset: offset, data: data) }
+            mediaInbox?.yield(.chunk(asset, offset, data))
         case .quality(let q):
             linkQuality = q
             if q != .connected && q != .slow { revokeGuidanceOnPhotographer() }
@@ -195,14 +216,16 @@ final class SessionController: Identifiable {
             guard localRole == .subject, state.acceptsSnapshot(snapshot) else { return }
             let old = state
             var next = snapshot
-            next.undoDeadline = state.undoDeadline
+            // Undo time is rebased on this phone's clock from what the authority had left.
+            next.undoDeadline = snapshot.undoRemaining.map { Date().addingTimeInterval($0) }
+            next.undoRemaining = nil
             state = next
             didChange(from: old)
         case .replayRequest(let after):
             guard localRole == .photographer, let authority else { return }
-            let events = authority.events(after: after)
+            let events = authority.replayEvents(after: after, now: Date())
             if events.isEmpty || events.first?.sequence != after + 1 {
-                link.send(.snapshot(authority.state))
+                link.send(.snapshot(authority.snapshot(now: Date())))
             } else {
                 events.forEach { link.send(.event($0)) }
             }
@@ -214,6 +237,7 @@ final class SessionController: Identifiable {
             pendingTimeout?.cancel()
             let command = pending?.command
             pending = nil
+            if toast?.action == .retryCommand { toast = nil }
             if case .rejected(let reason) = outcome { handleRejection(reason, command: command) }
         case .guidance(let snapshot):
             guard localRole == .subject, snapshot.instructionID == state.activeInstruction?.id else { return }
@@ -226,9 +250,11 @@ final class SessionController: Identifiable {
             guidance = nil
         case .mediaManifest(let shotID, let media):
             guard localRole == .subject else { return }
-            Task { await beginIncoming(shotID: shotID, media: media) }
+            mediaInbox?.yield(.manifest(shotID, media))
         case .durableReceipt(let asset, let sha):
             handleReceipt(asset, sha: sha)
+        case .mediaNack(let asset):
+            handleNack(asset)
         case .exportRequest(let request):
             // Only the partner may ask, only for this phone, only for kept photos with matching hashes.
             guard request.sessionID == state.sessionID, request.initiator == partner.peerID,
@@ -268,8 +294,16 @@ final class SessionController: Identifiable {
         } catch ApplyError.duplicate {
             return
         } catch {
-            link.send(.replayRequest(afterSequence: state.sequence))
+            requestReplay()
         }
+    }
+
+    /// One replay request per gap; repeated gap events while it's in flight don't multiply replays.
+    func requestReplay() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastReplayRequest, last.sequence == state.sequence, now - last.at < 2 { return }
+        lastReplayRequest = (state.sequence, now)
+        link.send(.replayRequest(afterSequence: state.sequence))
     }
 
     /// Photographer: commit and broadcast authority events.
@@ -295,7 +329,11 @@ final class SessionController: Identifiable {
             if let shot = state.currentShot, old.shot(shot.id)?.decision != shot.decision, state.phase == .editingNextFrame {
                 switch shot.decision {
                 case .deleted:
-                    show(Toast(icon: .trash, message: "Deleted Shot \(shot.number)", action: .undoDelete(shot.id), duration: SessionState.undoWindow))
+                    if let deadline = state.undoDeadline, deadline.timeIntervalSinceNow > 0.5 {
+                        show(Toast(icon: .trash, message: "Deleted Shot \(shot.number)", action: .undoDelete(shot.id), duration: deadline.timeIntervalSinceNow))
+                    } else {
+                        show(Toast(icon: .trash, message: "Deleted Shot \(shot.number)"))
+                    }
                 case .kept:
                     show(Toast(icon: .circleCheck, message: "Kept Shot \(shot.number)"))
                 case .unreviewed:
@@ -312,6 +350,7 @@ final class SessionController: Identifiable {
             if localRole == .subject { activeGalleryPresented = false }
             AccessibilityNotification.Announcement(localRole == .subject ? "New shot to review" : "Waiting for \(partnerName)").post()
         }
+        if localRole == .photographer, old.shots.map(\.decision) != state.shots.map(\.decision) { resendKeptOriginalsIfNeeded() }
         if old.lifecycle == .active && state.lifecycle == .ended { finalizeEnd() }
     }
 
@@ -366,7 +405,7 @@ final class SessionController: Identifiable {
         case .sessionEnded:
             show(Toast(icon: .info, message: "The session already ended."))
         case .staleRevision, .wrongPhase, .unknownShot:
-            link.send(.replayRequest(afterSequence: state.sequence))
+            requestReplay()
             show(Toast(icon: .refresh, message: "Updated to \(partnerName)'s latest shot."))
         case .invalidInstruction:
             show(Toast(icon: .alert, message: "Those directions couldn't be sent. Adjust the frame and try again."))
@@ -480,6 +519,7 @@ final class SessionController: Identifiable {
         draft = nil
         endSheetPresented = false
         activeGalleryPresented = false
+        let lostChange = pending.map { Self.isUserChange($0.command) } ?? false
         clearPendingCommand()
         let kept = state.keptShots
         var keep = Set<AssetID>()
@@ -497,8 +537,18 @@ final class SessionController: Identifiable {
             Task { try? await repository.recordPeer(partner.peerID, name: partner.name, at: end, kept: kept) }
         }
         galleryPresented = true
+        if lostChange {
+            show(Toast(icon: .info, message: "Your last change didn't reach \(partnerName) before the session ended.", duration: 6))
+        }
         UIAccessibility.post(notification: .announcement, argument: "Session ended")
         onEnded?(self)
+    }
+
+    static func isUserChange(_ command: SessionCommand) -> Bool {
+        switch command {
+        case .review, .undoDelete, .sendInstruction, .resumeWithoutInstructions: true
+        case .requestEnd: false
+        }
     }
 
     /// Leave the ended session; foreground-only peer work stops, receipts already recorded remain.
@@ -506,6 +556,7 @@ final class SessionController: Identifiable {
         guard !isClosed else { return }
         isClosed = true
         watchdog?.cancel()
+        mediaInbox?.finish()
         camera?.stop()
         link.close()
         persist()
@@ -541,12 +592,14 @@ final class SessionController: Identifiable {
         if foreground { link.send(.resumed) }
         resendPendingExportRequests()
         if localRole == .subject {
-            link.send(.replayRequest(afterSequence: state.sequence))
+            lastReplayRequest = nil
+            requestReplay()
             if pending != nil { retryPending() }
         } else if let authority {
-            link.send(.snapshot(authority.state))
+            link.send(.snapshot(authority.snapshot(now: Date())))
             linkGeneration += 1
-            for value in unacknowledged.values { enqueueSend(value.0, value.1) }
+            nackCounts = [:]
+            resendUnacknowledged()
             camera?.newMediaEpoch()
             guidanceState = GuidanceReducer.State()
         }

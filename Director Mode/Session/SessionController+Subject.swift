@@ -26,14 +26,25 @@ extension SessionController {
             if descriptor.kind == .review, let shot = state.shots.first(where: { $0.review.assetID == descriptor.assetID }) {
                 if let image = await vault.image(descriptor, session: state.sessionID, maxPixel: 1440) { reviewImages[shot.id] = image }
             }
+            // The shot was dropped while this finished (e.g. the session ended): keep nothing it doesn't need.
+            guard state.expectedMedia(shotID: state.shots.first { $0.original == descriptor || $0.review == descriptor }?.id ?? ShotID(),
+                                      media: descriptor) else {
+                await vault.deleteAsset(descriptor, session: state.sessionID)
+                return
+            }
             if descriptor.kind == .original { availableOriginals.insert(descriptor.assetID) }
             // Durable receipt only after hash verification and atomic commit.
             link.send(.durableReceipt(assetID: descriptor.assetID, sha256: descriptor.sha256))
             resumeAwaitingExports()
         } catch VaultError.diskFull {
+            await vault.cancelIncoming(asset)
             show(Toast(icon: .alert, message: "Not enough space to keep this photo.", duration: nil))
+            link.send(.mediaNack(assetID: asset))
+        } catch VaultError.unknownAsset {
+            // Chunks of a transfer this phone declined or already finished; nothing to do.
         } catch {
             await vault.cancelIncoming(asset)
+            link.send(.mediaNack(assetID: asset))
         }
     }
 

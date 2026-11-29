@@ -45,6 +45,7 @@ final class LiveSessionLink: SessionLink {
     private var remotePaused = false
     /// Partner explicitly left; never try to reconnect.
     private var remoteLeft = false
+    private var reconnectGeneration = 0
     private var epoch: UInt64 = 1
     private var droppedAt: Date?
     var lastSequenceProvider: () -> UInt64 = { 0 }
@@ -183,15 +184,24 @@ final class LiveSessionLink: SessionLink {
         }
     }
 
+    /// Retry: the joiner reconnects now; the host re-registers its resume listener.
     func retryNow() {
-        guard !isHost, slot.current == nil else { return }
+        guard !closed, !remoteLeft, slot.current == nil else { return }
+        if isHost {
+            restartResumeListener(after: .zero)
+            return
+        }
         reconnectTask?.cancel()
         reconnectTask = nil
         startReconnect()
     }
 
+    var partnerHasLeft: Bool { remoteLeft }
+
     private func startReconnect() {
-        guard reconnectTask == nil else { return }
+        guard reconnectTask == nil, !remoteLeft else { return }
+        reconnectGeneration += 1
+        let generation = reconnectGeneration
         reconnectTask = Task { [weak self] in
             let delays: [Double] = [0.5, 1, 2, 4, 8]
             var attempt = 0
@@ -205,6 +215,11 @@ final class LiveSessionLink: SessionLink {
                 do {
                     let (peer, reply) = try await PSKConnector.connect(serviceName: self.serviceName, psk: self.resumeKey, hello: hello,
                                                                        epoch: self.epoch, timeout: .seconds(6))
+                    // The link may have closed, or a newer attempt replaced this one, while we waited.
+                    guard !Task.isCancelled, !self.closed, generation == self.reconnectGeneration, self.slot.current == nil else {
+                        peer.cancel()
+                        return
+                    }
                     if case .resumed = reply {
                         self.remotePaused = false
                         self.attach(peer)

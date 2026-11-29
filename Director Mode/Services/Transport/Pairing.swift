@@ -115,6 +115,7 @@ final class PSKListener {
 /// Joining side: resolve the Bonjour service, authenticate with TLS-PSK, exchange hello/welcome.
 enum PSKConnector {
     static func connect(serviceName: String, psk: Data, hello: Hello, epoch: UInt64 = 1, timeout: Duration = .seconds(10)) async throws -> (PeerConnection, ControlMessage) {
+        try Task.checkCancellation()
         let endpoint = NWEndpoint.service(name: serviceName, type: WireProtocol.bonjourType, domain: "local.", interface: nil)
         let connection = NWConnection(to: endpoint, using: TransportParameters.make(psk: psk))
         // The server proved the PSK during TLS, so the client side needs no handshake-only limits.

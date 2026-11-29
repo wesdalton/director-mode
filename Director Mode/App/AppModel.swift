@@ -31,8 +31,8 @@ final class AppModel {
     var historyPath = NavigationPath()
     var sessions: [SessionSummary] = []
     var peers: [PeerSummary] = []
-    var showStart = false
-    var showJoin = false
+    var showStart = false { didSet { if showStart != oldValue { updateAvailability() } } }
+    var showJoin = false { didSet { if showJoin != oldValue { updateAvailability() } } }
     var incomingInvite: IncomingInvite?
     var pairingPeer: PeerID?
     var banner: Toast?
@@ -201,6 +201,12 @@ final class AppModel {
             do {
                 let hello = makeHello(sessionID: nil, purpose: .pairInvite(proposedRole: role))
                 let (connection, reply, resumeName) = try await availability.invite(peer.id, proposedRole: role, hello: hello)
+                // Another session started while we waited: leave this one cleanly.
+                guard session == nil else {
+                    connection.send(.leave)
+                    connection.cancel()
+                    return
+                }
                 switch reply {
                 case .welcome(let welcome):
                     if !joinSession(connection: connection, welcome: welcome, expectedHost: peer.id, resumeServiceName: resumeName) {
@@ -219,7 +225,9 @@ final class AppModel {
     }
 
     private func receivedInvite(connection: PeerConnection, hello: Hello, peer: PeerID, resumeName: String) {
-        guard session == nil, incomingInvite == nil, case .pairInvite(let proposed) = hello.purpose else {
+        // Busy while showing or scanning a code, already pairing, or onboarding.
+        guard session == nil, incomingInvite == nil, !showStart, !showJoin, pairingPeer == nil, !profile.needsOnboarding,
+              case .pairInvite(let proposed) = hello.purpose else {
             connection.send(.reject(.busy))
             connection.cancel()
             return
@@ -228,6 +236,16 @@ final class AppModel {
         let invite = IncomingInvite(connection: connection, hello: hello, peer: peer, resumeServiceName: resumeName,
                                     localRole: proposed.complement, expiresAt: Date().addingTimeInterval(30))
         incomingInvite = invite
+        // Notice if the inviter gives up while the sheet is open.
+        let inviteID = invite.id
+        connection.replaceHandler { [weak self] event in
+            guard case .closed = event else { return }
+            Task { @MainActor in
+                guard let self, self.incomingInvite?.id == inviteID else { return }
+                self.incomingInvite = nil
+                self.banner = Toast(icon: .info, message: "\(self.peers.first { $0.id == peer }?.name ?? "Your partner") cancelled the invitation.")
+            }
+        }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
             guard let self, self.incomingInvite?.id == invite.id else { return }
@@ -238,6 +256,12 @@ final class AppModel {
     func answerInvite(accept: Bool) {
         guard let invite = incomingInvite else { return }
         incomingInvite = nil
+        if accept && (invite.connection.isClosed || session != nil) {
+            if session != nil { invite.connection.send(.reject(.busy)) }
+            invite.connection.cancel()
+            if session == nil { banner = Toast(icon: .info, message: "That invitation is no longer available.") }
+            return
+        }
         if accept {
             hostSession(connection: invite.connection, hello: invite.hello, sessionID: SessionID(), localRole: invite.localRole,
                         resumeServiceName: invite.resumeServiceName)

@@ -67,6 +67,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var latestInstructionRevision: UInt64 = 0
     /// Local deadline for Undo, derived from the authority's window at receipt time.
     var undoDeadline: Date?
+    /// Seconds of Undo left when the authority sent this snapshot; receivers rebase it on their own clock.
+    var undoRemaining: Double?
     var closure: SessionClosure?
 
     static let undoWindow: Double = 10
@@ -150,7 +152,8 @@ struct SessionState: Codable, Sendable, Equatable {
                 shots[i].decision = decision
                 shots[i].decisionRevision = revision
             }
-            undoDeadline = (decision == .deleted) ? now.addingTimeInterval(window ?? Self.undoWindow) : nil
+            let undoSeconds = window ?? Self.undoWindow
+            undoDeadline = (decision == .deleted && undoSeconds > 0) ? now.addingTimeInterval(undoSeconds) : nil
             phase = .editingNextFrame
         case .undoCommitted(let id, let revision):
             if let i = shots.firstIndex(where: { $0.id == id }) {
@@ -313,4 +316,30 @@ struct SessionAuthority: Sendable {
     }
 
     func events(after sequence: UInt64) -> [CommittedEvent] { log.filter { $0.sequence > sequence } }
+
+    /// Seconds of Undo still allowed by the authority at `now`, or nil when Undo isn't available.
+    func undoRemaining(now: Date) -> Double? {
+        guard let undoDeadline, state.phase == .editingNextFrame, state.currentShot?.decision == .deleted else { return nil }
+        let left = undoDeadline.timeIntervalSince(now)
+        return left > 0 ? left : nil
+    }
+
+    /// Replay events with the Undo window rebased to what is left now, so a late replay can't offer
+    /// an Undo the authority would reject.
+    func replayEvents(after sequence: UInt64, now: Date) -> [CommittedEvent] {
+        let remaining = undoRemaining(now: now) ?? 0
+        return events(after: sequence).map { committed in
+            guard case .decisionCommitted(let id, let decision, let revision, let window) = committed.event, window != nil else { return committed }
+            var copy = committed
+            copy.event = .decisionCommitted(shotID: id, decision: decision, revision: revision, undoWindow: remaining)
+            return copy
+        }
+    }
+
+    func snapshot(now: Date) -> SessionState {
+        var s = state
+        s.undoDeadline = nil
+        s.undoRemaining = undoRemaining(now: now)
+        return s
+    }
 }

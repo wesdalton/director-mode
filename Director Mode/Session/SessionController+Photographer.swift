@@ -152,10 +152,43 @@ extension SessionController {
             guard let self, self.unacknowledged[descriptor.assetID] != nil else { return }
             // Each asset is sent at most once per connection; a resume starts a new generation.
             guard self.sentGeneration[descriptor.assetID] != generation, generation == self.linkGeneration else { return }
+            // A deleted shot's original isn't needed unless it is kept again (Undo → Keep resends it).
+            if descriptor.kind == .original, self.state.shot(shotID)?.decision == .deleted { return }
             guard let data = await self.vault.data(descriptor, session: session) else { return }
             self.link.send(.mediaManifest(shotID: shotID, media: descriptor))
             if await self.link.sendResource(assetID: descriptor.assetID, data: data) {
                 self.sentGeneration[descriptor.assetID] = generation
+            }
+        }
+    }
+
+    /// Review derivatives first (current shot first), then kept/unreviewed originals; deleted originals wait.
+    func resendUnacknowledged() {
+        let current = state.currentShot?.id
+        func rank(_ item: (ShotID, MediaDescriptor)) -> Int {
+            if item.1.kind == .review { return item.0 == current ? 0 : 1 }
+            return state.shot(item.0)?.decision == .deleted ? 4 : (state.shot(item.0)?.decision == .kept ? 2 : 3)
+        }
+        let ordered = unacknowledged.values.sorted { (rank($0), state.shot($0.0)?.number ?? 0) < (rank($1), state.shot($1.0)?.number ?? 0) }
+        for item in ordered { enqueueSend(item.0, item.1) }
+    }
+
+    /// The Subject couldn't commit an asset: send it again (bounded, so a full disk doesn't loop forever).
+    func handleNack(_ asset: AssetID) {
+        guard localRole == .photographer, let (shotID, descriptor) = unacknowledged[asset] else { return }
+        let count = (nackCounts[asset] ?? 0) + 1
+        nackCounts[asset] = count
+        guard count <= 3 else { return }
+        sentGeneration[asset] = nil
+        enqueueSend(shotID, descriptor)
+    }
+
+    /// Originals of shots kept after a delete (Undo then Keep) are sent again if they were skipped.
+    func resendKeptOriginalsIfNeeded() {
+        guard localRole == .photographer else { return }
+        for shot in state.shots where shot.decision == .kept {
+            if unacknowledged[shot.original.assetID] != nil, sentGeneration[shot.original.assetID] != linkGeneration {
+                enqueueSend(shot.id, shot.original)
             }
         }
     }

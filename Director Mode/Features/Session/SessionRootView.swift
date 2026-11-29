@@ -86,10 +86,18 @@ struct UnreachableCard: View {
             Text("Photos you kept stay on this phone. If both phones can't connect directly, join the same Wi-Fi and retry.")
                 .directorFont(.callout).foregroundStyle(DirectorColor.textSecondary)
             HStack(spacing: Spacing.x12) {
-                Button("Retry") { (controller.link as? LiveSessionLink)?.retryNow() }
-                    .buttonStyle(.directorSecondary)
-                Button("End on this phone") { controller.endOnThisPhone() }
-                    .buttonStyle(.directorPrimary)
+                if !controller.partnerLeft {
+                    Button("Retry") { (controller.link as? LiveSessionLink)?.retryNow() }
+                        .buttonStyle(.directorSecondary)
+                }
+                if controller.localRole == .photographer {
+                    // The Photographer holds the session record, so its End is final; the partner catches up later.
+                    Button("End session") { controller.requestEnd() }
+                        .buttonStyle(.directorPrimary)
+                } else {
+                    Button("End on this phone") { controller.endOnThisPhone() }
+                        .buttonStyle(.directorPrimary)
+                }
             }
         }
         .foregroundStyle(DirectorColor.textPrimary)
@@ -115,12 +123,23 @@ struct EndSessionSheet: View {
                 }
             }
             Spacer(minLength: 0)
-            if controller.linkAvailable || controller.isDemo {
+            if controller.localRole == .photographer || controller.linkAvailable || controller.isDemo {
+                if controller.pending != nil {
+                    Text("Your last change is still being sent.").directorFont(.callout).foregroundStyle(DirectorColor.textSecondary)
+                    Button("Cancel that change") { controller.cancelPending() }
+                        .buttonStyle(.directorSecondary)
+                }
                 Button("End session") { controller.requestEnd() }
                     .buttonStyle(.directorPrimary)
                     .disabled(controller.pending != nil)
+            } else if controller.linkQuality == .reconnecting {
+                Text("Reconnecting to \(controller.partnerName)… You can end the session once you're connected again.")
+                    .directorFont(.callout).foregroundStyle(DirectorColor.textSecondary)
+                Button("End session") {}
+                    .buttonStyle(.directorPrimary)
+                    .disabled(true)
             } else {
-                Text("\(controller.partnerName)'s phone isn't reachable. Ending here keeps your photos on this phone and updates when you reconnect.")
+                Text("\(controller.partnerName)'s phone isn't reachable. Ending here keeps your photos on this phone.")
                     .directorFont(.callout).foregroundStyle(DirectorColor.textSecondary)
                 Button("End on this phone") { controller.endOnThisPhone() }
                     .buttonStyle(.directorPrimary)

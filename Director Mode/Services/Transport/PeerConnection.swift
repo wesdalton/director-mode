@@ -62,7 +62,15 @@ final class PeerConnection: Sendable {
     var isClosed: Bool { state.withLock { $0.closed } }
 
     func start(handler: @escaping @Sendable (LinkEvent) -> Void) {
-        state.withLock { $0.handler = handler }
+        let alreadyClosed = state.withLock { s -> Bool in
+            s.handler = handler
+            return s.closed
+        }
+        // Cancelled before it ever started: report closure instead of waiting for a timeout.
+        if alreadyClosed {
+            queue.async { handler(.closed) }
+            return
+        }
         connection.stateUpdateHandler = { [weak self] newState in
             guard let self else { return }
             switch newState {
