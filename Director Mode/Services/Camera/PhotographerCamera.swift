@@ -24,8 +24,8 @@ protocol PhotographerCamera: AnyObject {
     func setPreviewStreaming(_ enabled: Bool)
     func newMediaEpoch()
     func focus(at devicePoint: CGPoint)
-    /// People in a captured still, normalized coordinates.
-    func detectPeople(in still: CapturedStill) async -> [PersonPose]
+    /// People in the captured still's review derivative (already decoded once), normalized coordinates.
+    func detectPeople(inReview data: Data, still: CapturedStill) async -> [PersonPose]
 }
 
 @MainActor
@@ -34,6 +34,8 @@ final class LivePhotographerCamera: PhotographerCamera {
     private let motion = MotionService()
     private var processor: FrameProcessor?
     private var epoch: UInt32 = 1
+    /// Incremented by stop(); a start that resumes after a stop sees a different value and bails out.
+    private var generation = 0
     private(set) var capabilities: CameraCapabilities?
 
     var previewContent: CameraPreviewContent { .live(service.session) }
@@ -42,8 +44,12 @@ final class LivePhotographerCamera: PhotographerCamera {
     func start(previewSink: @escaping @Sendable (PreviewHeader, Data) -> Void,
                poseSink: @escaping @Sendable (PoseSample) -> Void,
                interruption: @escaping @Sendable (Bool) -> Void) async throws {
+        let gen = generation
         guard await CameraPermission.request() else { throw CameraError.notAuthorized }
-        capabilities = try await service.configure()
+        guard gen == generation else { throw CancellationError() }
+        let caps = try await service.configure()
+        guard gen == generation else { throw CancellationError() }
+        capabilities = caps
         let motion = self.motion
         let processor = FrameProcessor(onPreview: previewSink, onPose: poseSink, rollProvider: { motion.latest })
         self.processor = processor
@@ -53,14 +59,13 @@ final class LivePhotographerCamera: PhotographerCamera {
         service.setInterruptionHandler(interruption)
         service.start()
         motion.start()
-        UIApplication.shared.isIdleTimerDisabled = true
     }
 
     func stop() {
+        generation += 1
         service.setFrameSink(nil)
         service.stop()
         motion.stop()
-        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     func capture(flash: Bool) async throws -> CapturedStill { try await service.capturePhoto(flash: flash) }
@@ -82,8 +87,8 @@ final class LivePhotographerCamera: PhotographerCamera {
 
     func focus(at devicePoint: CGPoint) { service.focus(at: devicePoint) }
 
-    func detectPeople(in still: CapturedStill) async -> [PersonPose] {
-        await Self.detect(still.data)
+    func detectPeople(inReview data: Data, still: CapturedStill) async -> [PersonPose] {
+        await Self.detect(data)
     }
 
     @concurrent

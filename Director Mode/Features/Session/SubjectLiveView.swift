@@ -21,7 +21,7 @@ struct SubjectLiveView: View {
                                 DirectorColor.dim
                                 VStack(spacing: Spacing.x8) {
                                     DirectorIcon(controller.previewRenderer.age.isFinite ? .loader : .camera, size: 24)
-                                    Text(controller.previewRenderer.age.isFinite ? "Live view paused" : "Waiting for \(controller.partnerName)'s camera…")
+                                    Text(waitingText)
                                         .directorFont(.headline)
                                 }
                                 .foregroundStyle(DirectorColor.textPrimary)
@@ -57,6 +57,11 @@ struct SubjectLiveView: View {
     }
 
     private var previewFresh: Bool { controller.previewRenderer.age <= 0.5 }
+
+    private var waitingText: String {
+        if controller.state.phase == .deliveringReview, let shot = controller.state.currentShot { return "Getting Shot \(shot.number)…" }
+        return controller.previewRenderer.age.isFinite ? "Live view paused" : "Waiting for \(controller.partnerName)'s camera…"
+    }
 
     @ViewBuilder private var statusPill: some View {
         let partner = controller.partnerName

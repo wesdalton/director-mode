@@ -174,7 +174,9 @@ final class SessionController: Identifiable {
 
     func start() async {
         persist()
+        updateIdleTimer()
         if localRole == .photographer { await startCamera() }
+        guard !isClosed else { return }
         startWatchdog()
         if showRoleToast {
             show(Toast(icon: .camera, message: "You're the Photographer · \(partnerName) will send you directions.", duration: 4))
@@ -198,6 +200,7 @@ final class SessionController: Identifiable {
         case .quality(let q):
             linkQuality = q
             if q != .connected && q != .slow { revokeGuidanceOnPhotographer() }
+            updatePreviewStreaming()
         case .resumed:
             linkQuality = .connected
             partnerLeft = false
@@ -276,8 +279,10 @@ final class SessionController: Identifiable {
         case .paused:
             partnerPaused = true
             revokeGuidanceOnPhotographer()
+            updatePreviewStreaming()
         case .resumed:
             partnerPaused = false
+            updatePreviewStreaming()
         case .leave:
             partnerLeft = true
             if state.lifecycle == .active { linkQuality = .unreachable }
@@ -318,6 +323,7 @@ final class SessionController: Identifiable {
     /// Side effects of committed state changes shared by both roles.
     func didChange(from old: SessionState) {
         persist()
+        if old.phase != state.phase { updatePreviewStreaming() }
         if old.activeInstruction?.id != state.activeInstruction?.id { instructionChanged() }
 
         if localRole == .subject {
@@ -452,6 +458,7 @@ final class SessionController: Identifiable {
         clearPendingCommand()
         localPendingEnd = true
         camera?.stop()
+        updateIdleTimer()
         persist()
         galleryPresented = true
         link.close()
@@ -494,6 +501,7 @@ final class SessionController: Identifiable {
         case .background:
             guard foreground else { return }
             foreground = false
+            updateIdleTimer()
             link.pause()
             if localRole == .photographer {
                 revokeGuidanceOnPhotographer()
@@ -502,6 +510,7 @@ final class SessionController: Identifiable {
         case .active:
             guard !foreground else { return }
             foreground = true
+            updateIdleTimer()
             link.resume()
             if localRole == .photographer, isActive {
                 guidanceState = GuidanceReducer.State()
@@ -514,6 +523,7 @@ final class SessionController: Identifiable {
 
     private func finalizeEnd() {
         camera?.stop()
+        updateIdleTimer()
         guidance = nil
         guidanceReducer = nil
         draft = nil
@@ -558,6 +568,7 @@ final class SessionController: Identifiable {
         watchdog?.cancel()
         mediaInbox?.finish()
         camera?.stop()
+        UIApplication.shared.isIdleTimerDisabled = false
         link.close()
         persist()
     }
@@ -581,11 +592,26 @@ final class SessionController: Identifiable {
             guidanceState = s
             if guidance != snapshot { publishGuidance(snapshot, force: true) }
         }
-        if localRole == .subject, state.lifecycle == .active, linkQuality == .connected || linkQuality == .slow {
+        let livePhase = state.phase == .ready || state.phase == .guiding || state.phase == .capturing
+        if localRole == .subject, livePhase, state.lifecycle == .active, linkQuality == .connected || linkQuality == .slow {
             let age = previewRenderer.age
             let newQuality: LinkQuality = (age > 1.5 && age.isFinite && !partnerPaused && state.phase != .editingNextFrame) ? .slow : .connected
             if newQuality != linkQuality { linkQuality = newQuality }
         }
+    }
+
+    /// Both phones keep the screen awake during an active foreground session (§12.4): the Subject watches
+    /// live view without touching the screen and would otherwise auto-lock and pause the session.
+    func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = isActive && foreground && !isClosed
+    }
+
+    /// Live preview is only sent while the Subject is actually watching it and the link can carry it;
+    /// during review delivery the review image gets the bandwidth.
+    func updatePreviewStreaming() {
+        guard localRole == .photographer, let camera else { return }
+        let watching = state.phase == .ready || state.phase == .guiding || state.phase == .capturing
+        camera.setPreviewStreaming(isActive && foreground && linkAvailable && !partnerPaused && watching)
     }
 
     private func reconcileAfterResume() {

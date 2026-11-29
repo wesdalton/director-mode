@@ -13,7 +13,8 @@ struct RollSample: Sendable, Equatable {
 final class MotionService: @unchecked Sendable {
     private let manager = CMMotionManager()
     private let queue = OperationQueue()
-    private let latestSample = Mutex<RollSample?>(nil)
+    /// Generation guards against a queued update landing after stop().
+    private let latestSample = Mutex<(generation: Int, sample: RollSample?)>((0, nil))
     static let minimumProjectedGravity = 0.25
 
     var isAvailable: Bool { manager.isDeviceMotionAvailable }
@@ -23,19 +24,20 @@ final class MotionService: @unchecked Sendable {
         queue.maxConcurrentOperationCount = 1
         manager.deviceMotionUpdateInterval = 1.0 / 30.0
         // @Sendable: this runs on the motion queue; without it the closure would inherit main-actor isolation.
+        let generation = latestSample.withLock { $0.generation }
         manager.startDeviceMotionUpdates(to: queue) { @Sendable [weak self] motion, _ in
             guard let self, let motion else { return }
             let sample = Self.roll(fromGravityX: motion.gravity.x, y: motion.gravity.y, time: motion.timestamp)
-            self.latestSample.withLock { $0 = sample }
+            self.latestSample.withLock { if $0.generation == generation { $0.sample = sample } }
         }
     }
 
     @MainActor func stop() {
         manager.stopDeviceMotionUpdates()
-        latestSample.withLock { $0 = nil }
+        latestSample.withLock { $0 = ($0.generation + 1, nil) }
     }
 
-    var latest: RollSample? { latestSample.withLock { $0 } }
+    var latest: RollSample? { latestSample.withLock { $0.sample } }
 
     /// Clockwise roll as seen facing the screen: atan2(g.x, −g.y). Upright portrait is 0.
     static func roll(fromGravityX x: Double, y: Double, time: Double) -> RollSample {

@@ -74,7 +74,7 @@ final class DemoPhotographerCamera: PhotographerCamera {
     func newMediaEpoch() { epoch &+= 1 }
     func focus(at devicePoint: CGPoint) {}
 
-    func detectPeople(in still: CapturedStill) async -> [PersonPose] { [DemoArt.person(for: pose)] }
+    func detectPeople(inReview data: Data, still: CapturedStill) async -> [PersonPose] { [DemoArt.person(for: pose)] }
 
     /// Simulated person following the current cue: eases one requested dimension toward its target.
     func follow(_ snapshot: GuidanceSnapshot?, instruction: Instruction?, referencePose: DemoCameraPose?) {

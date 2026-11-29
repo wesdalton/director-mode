@@ -152,7 +152,8 @@ final class FrameProcessor: @unchecked Sendable {
         let s = settings.withLock { $0 }
 
         // Pose first so measurements are as fresh as possible; the roll is read for the same moment.
-        if s.poseEnabled, time - lastPose >= 0.1 {
+        // Small tolerance: 30 fps frame spacing jitters around the 15 fps / 10 Hz intervals.
+        if s.poseEnabled, time - lastPose >= 0.1 - 0.008 {
             lastPose = time
             let roll = rollProvider()
             onPose(PoseSample(time: time, persons: PoseDetector.detect(pixelBuffer: pixelBuffer),
@@ -160,7 +161,7 @@ final class FrameProcessor: @unchecked Sendable {
                               roll: roll))
         }
 
-        if s.previewEnabled, time - lastPreview >= s.previewInterval {
+        if s.previewEnabled, time - lastPreview >= s.previewInterval - 0.008 {
             lastPreview = time
             let image = CIImage(cvPixelBuffer: pixelBuffer)
             let scale = s.previewWidth / image.extent.width

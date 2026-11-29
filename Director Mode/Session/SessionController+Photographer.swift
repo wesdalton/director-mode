@@ -13,10 +13,17 @@ extension SessionController {
                 poseSink: { [weak self] sample in Task { @MainActor in self?.handlePose(sample) } },
                 interruption: { [weak self] interrupted in Task { @MainActor in self?.cameraInterrupted = interrupted } }
             )
+            // The session may have ended or gone to the background while the camera was starting.
+            guard isActive, foreground, !isClosed else { camera.stop(); return }
+            cameraInterrupted = false
             capabilities = camera.capabilities
             // Keep the zoomed configuration's ID across a restart; only the 1× configuration has the cached ID.
             if !zoomTwoX, let id = camera.capabilities?.configurationID { cameraConfigurationID = id }
+            if zoomTwoX { _ = await camera.setZoom(twoX: true) }
+            updatePreviewStreaming()
             camera.setPoseSampling(state.activeInstruction != nil)
+        } catch is CancellationError {
+            return
         } catch let error as CameraError {
             cameraError = error
         } catch {
@@ -93,7 +100,7 @@ extension SessionController {
             do {
                 let still = try await camera.capture(flash: flash)
                 guard let (reviewData, rw, rh) = await Self.makeReview(still.data) else { throw CameraError.captureFailed }
-                let people = await camera.detectPeople(in: still)
+                let people = await camera.detectPeople(inReview: reviewData, still: still)
                 let original = try await vault.store(still.data, asset: AssetID(), kind: .original, uti: still.uti,
                                                      width: still.width, height: still.height, session: session)
                 let review = try await vault.store(reviewData, asset: AssetID(), kind: .review, uti: "public.jpeg",
