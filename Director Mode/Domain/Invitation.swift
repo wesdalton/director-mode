@@ -16,6 +16,8 @@ struct Invitation: Codable, Sendable, Equatable {
     static let lifetime: Double = 120
     static let scheme = "director://pair?payload="
     static let maxDecodedBytes = 2048
+    /// The joiner's clock may be ahead of the host's; the host's monotonic timer is authoritative.
+    static let clockSkewTolerance: Double = 300
 
     var urlString: String {
         let data = (try? Self.encoder.encode(self)) ?? Data()
@@ -64,7 +66,7 @@ struct Invitation: Codable, Sendable, Equatable {
         guard let token = invitation.tokenBytes, token.count == 32 else { return .failure(.malformed) }
         guard !invitation.serviceName.isEmpty, invitation.serviceName.count <= 63 else { return .failure(.malformed) }
         guard invitation.hostPeerID != localPeerID else { return .failure(.selfInvite) }
-        guard invitation.expiresAt > now else { return .failure(.expired) }
+        guard invitation.expiresAt.addingTimeInterval(clockSkewTolerance) > now else { return .failure(.expired) }
         return .success(invitation)
     }
 

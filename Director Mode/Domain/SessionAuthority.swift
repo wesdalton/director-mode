@@ -97,6 +97,36 @@ struct SessionState: Codable, Sendable, Equatable {
 
     func shot(_ id: ShotID) -> ShotRecord? { shots.first { $0.id == id } }
 
+    /// A replacement snapshot from the authority may only move this session forward (§10.5).
+    func acceptsSnapshot(_ next: SessionState) -> Bool {
+        guard next.sessionID == sessionID, next.photographer == photographer, next.subject == subject,
+              next.startedAt == startedAt, next.sequence >= sequence else { return false }
+        if lifecycle == .ended && next.lifecycle != .ended { return false }
+        guard next.shots.count >= shots.count else { return false }
+        for (mine, theirs) in zip(shots, next.shots) {
+            guard mine.id == theirs.id, mine.number == theirs.number, mine.original == theirs.original,
+                  mine.review == theirs.review else { return false }
+        }
+        if next.sequence == sequence { return next.shots == shots && next.lifecycle == lifecycle && next.phase == phase }
+        return true
+    }
+
+    /// The recorded descriptor for an incoming asset, if this shot may still receive it.
+    func expectedMedia(shotID: ShotID, media: MediaDescriptor) -> Bool {
+        guard let shot = shot(shotID), media == shot.original || media == shot.review else { return false }
+        if lifecycle == .ended { return closure?.keptShotIDs.contains(shotID) == true }
+        return true
+    }
+
+    /// An export request is valid only for kept assets with matching hashes.
+    func validExportItems(_ items: [ExportItem]) -> Bool {
+        guard !items.isEmpty, Set(items).count == items.count else { return false }
+        let kept = keptShots
+        return items.allSatisfy { item in
+            kept.contains { $0.id == item.shotID && $0.original.assetID == item.assetID && $0.original.sha256 == item.sha256 }
+        }
+    }
+
     func canUndo(_ shotID: ShotID, now: Date) -> Bool {
         guard lifecycle == .active, phase == .editingNextFrame, let shot = currentShot, shot.id == shotID,
               shot.decision == .deleted, let deadline = undoDeadline else { return false }

@@ -159,7 +159,11 @@ struct JoinSessionView: View {
                 switch reply {
                 case .welcome(let welcome) where welcome.state.sessionID == invitation.sessionID
                     && welcome.state.role(of: model.localPeer) == invitation.joinerRole:
-                    _ = model.joinSession(connection: connection, welcome: welcome, resumeServiceName: invitation.serviceName + "r")
+                    if !model.joinSession(connection: connection, welcome: welcome, expectedHost: invitation.hostPeerID,
+                                          resumeServiceName: invitation.serviceName + "r") {
+                        message = "That code didn't match your partner's phone. Try scanning again."
+                        phase = .failed
+                    }
                 case .reject(let reason):
                     connection.cancel()
                     message = Self.message(for: reason)

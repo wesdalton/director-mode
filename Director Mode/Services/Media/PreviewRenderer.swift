@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -18,6 +19,7 @@ final class PreviewRenderer {
 
     /// Latest-wins decode: at most one decode in flight, older pending frames are dropped.
     func enqueue(header: PreviewHeader, jpeg: Data) {
+        guard (1...2048).contains(header.width), (1...2048).contains(header.height) else { return }
         if let last = lastHeader, header.mediaEpoch == last.mediaEpoch, header.frameID <= last.frameID { return }
         latestPending = (header, jpeg)
         guard !decoding else { return }
@@ -40,10 +42,22 @@ final class PreviewRenderer {
         }
     }
 
+    /// Downsampled decode: the declared header size is not trusted, so a tiny JPEG claiming a huge
+    /// canvas can't force a full-size allocation.
     @concurrent
     private static func decode(_ data: Data) async -> UIImage? {
-        guard let image = UIImage(data: data) else { return nil }
-        return await image.byPreparingForDisplay() ?? image
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w <= 4096, h <= 4096 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1440,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     var age: Double { lastFrameUptime == 0 ? .infinity : ProcessInfo.processInfo.systemUptime - lastFrameUptime }

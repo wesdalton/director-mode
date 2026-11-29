@@ -58,10 +58,15 @@ enum SessionCopy {
         return joined.isEmpty ? "?" : joined
     }
 
-    /// Profile names are 1–40 grapheme clusters after trimming.
+    /// Profile names are 1–40 grapheme clusters after trimming. Control and format characters
+    /// (including bidirectional overrides) are removed so a remote name can't spoof the UI.
     static func validatedName(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 40 else { return nil }
-        return trimmed
+        guard raw.utf8.count <= 1024 else { return nil }
+        let cleaned = String(String.UnicodeScalarView(raw.unicodeScalars.filter {
+            $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
+        }))
+        let collapsed = cleaned.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !collapsed.isEmpty, collapsed.count <= 40 else { return nil }
+        return collapsed
     }
 }

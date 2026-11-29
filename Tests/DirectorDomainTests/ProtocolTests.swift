@@ -69,7 +69,9 @@ struct ProtocolTests {
     func invitationErrors() {
         let now = Date()
         let me = PeerID()
-        #expect(Invitation.parse(invitation(expires: now.addingTimeInterval(-1)).urlString, localPeerID: me, now: now) == .failure(.expired))
+        #expect(Invitation.parse(invitation(expires: now.addingTimeInterval(-301)).urlString, localPeerID: me, now: now) == .failure(.expired))
+        // A joiner clock a few minutes ahead still reaches the host, which decides (SEC-13).
+        #expect((try? Invitation.parse(invitation(expires: now.addingTimeInterval(-60)).urlString, localPeerID: me, now: now).get()) != nil)
         #expect(Invitation.parse(invitation(expires: now.addingTimeInterval(60), host: me).urlString, localPeerID: me, now: now) == .failure(.selfInvite))
         #expect(Invitation.parse("https://example.com", localPeerID: me, now: now) == .failure(.notDirector))
         #expect(Invitation.parse(Invitation.scheme + "!!!", localPeerID: me, now: now) == .failure(.malformed))

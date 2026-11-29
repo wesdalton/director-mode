@@ -60,11 +60,16 @@ struct IncomingInviteView: View {
     let model: AppModel
     let invite: IncomingInvite
 
+    /// The name this phone remembers for that partner, never the raw name the inviter sent.
+    private var inviterName: String {
+        model.peers.first { $0.id == invite.peer }?.name ?? SessionCopy.validatedName(invite.hello.name) ?? "Your partner"
+    }
+
     var body: some View {
         VStack(spacing: Spacing.x24) {
-            InitialsAvatar(name: invite.hello.name, size: 64)
+            InitialsAvatar(name: inviterName, size: 64)
             VStack(spacing: Spacing.x8) {
-                Text("\(invite.hello.name) wants to start a session").directorFont(.title).multilineTextAlignment(.center)
+                Text("\(inviterName) wants to start a session").directorFont(.title).multilineTextAlignment(.center)
                 Text("You'll be the \(invite.localRole.title).").directorFont(.body).foregroundStyle(DirectorColor.textSecondary)
             }
             VStack(spacing: Spacing.x12) {

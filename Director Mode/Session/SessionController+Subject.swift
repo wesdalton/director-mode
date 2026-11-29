@@ -5,9 +5,16 @@ extension SessionController {
     // MARK: Incoming media (Subject)
 
     func beginIncoming(shotID: ShotID, media: MediaDescriptor) async {
-        guard state.shot(shotID) != nil || state.lifecycle == .active else { return }
+        // Only descriptors the authority recorded for a shot are accepted (kept shots once ended).
+        guard localRole == .subject, state.expectedMedia(shotID: shotID, media: media) else { return }
         do {
-            try await vault.beginIncoming(media, session: state.sessionID)
+            // One actor call, so the transfer is set up before any chunk that follows the manifest.
+            let started = try await vault.beginIncoming(media, session: state.sessionID)
+            if !started {
+                // Already durable here (e.g. a resend after a lost receipt): confirm again.
+                if media.kind == .original { availableOriginals.insert(media.assetID) }
+                link.send(.durableReceipt(assetID: media.assetID, sha256: media.sha256))
+            }
         } catch {
             // Bounded rejection: oversized or invalid declarations are never allocated.
         }

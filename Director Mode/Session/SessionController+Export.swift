@@ -106,6 +106,8 @@ extension SessionController {
     func applyExportReceipt(_ receipt: ExportReceipt) {
         guard let index = exports.firstIndex(where: { $0.request.batchID == receipt.batchID }) else {
             // The consent alert may still be open; keep the receipt for when the batch exists.
+            guard pendingReceipts.count < 8 || pendingReceipts[receipt.batchID] != nil,
+                  (pendingReceipts[receipt.batchID]?.count ?? 0) < 256 else { return }
             pendingReceipts[receipt.batchID, default: []].append(receipt)
             return
         }

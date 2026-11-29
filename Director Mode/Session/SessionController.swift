@@ -167,8 +167,13 @@ final class SessionController: Identifiable {
     func handle(_ event: SessionLinkEvent) {
         switch event {
         case .control(let message): handleControl(message)
-        case .preview(let header, let jpeg): previewRenderer.enqueue(header: header, jpeg: jpeg)
-        case .chunk(let asset, let offset, let data): Task { await receiveChunk(asset, offset: offset, data: data) }
+        case .preview(let header, let jpeg):
+            // Only the Subject renders the partner's camera.
+            guard localRole == .subject else { return }
+            previewRenderer.enqueue(header: header, jpeg: jpeg)
+        case .chunk(let asset, let offset, let data):
+            guard localRole == .subject else { return }
+            Task { await receiveChunk(asset, offset: offset, data: data) }
         case .quality(let q):
             linkQuality = q
             if q != .connected && q != .slow { revokeGuidanceOnPhotographer() }
@@ -187,7 +192,7 @@ final class SessionController: Identifiable {
             guard localRole == .subject else { return }
             applyRemote(committed)
         case .snapshot(let snapshot):
-            guard localRole == .subject, snapshot.sessionID == state.sessionID, snapshot.sequence >= state.sequence else { return }
+            guard localRole == .subject, state.acceptsSnapshot(snapshot) else { return }
             let old = state
             var next = snapshot
             next.undoDeadline = state.undoDeadline
@@ -220,11 +225,14 @@ final class SessionController: Identifiable {
         case .guidanceCleared:
             guidance = nil
         case .mediaManifest(let shotID, let media):
+            guard localRole == .subject else { return }
             Task { await beginIncoming(shotID: shotID, media: media) }
         case .durableReceipt(let asset, let sha):
             handleReceipt(asset, sha: sha)
         case .exportRequest(let request):
-            guard request.sessionID == state.sessionID else { return }
+            // Only the partner may ask, only for this phone, only for kept photos with matching hashes.
+            guard request.sessionID == state.sessionID, request.initiator == partner.peerID,
+                  request.destinations.contains(localPeer), state.validExportItems(request.items) else { return }
             if let existing = exports.first(where: { $0.request.batchID == request.batchID }) {
                 // A retry from the partner re-asks only if this phone hasn't saved everything.
                 let mine = existing.states[localPeer]?.values.map { $0 } ?? []
@@ -234,6 +242,8 @@ final class SessionController: Identifiable {
         case .exportConsent:
             break
         case .exportReceipt(let receipt):
+            // A receipt only reports the sender's own save.
+            guard receipt.device == partner.peerID else { return }
             applyExportReceipt(receipt)
         case .profileUpdate(let name):
             if let valid = SessionCopy.validatedName(name) { partnerNameOverride = valid }

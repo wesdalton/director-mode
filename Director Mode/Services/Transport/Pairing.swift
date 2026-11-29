@@ -69,7 +69,7 @@ final class PSKListener {
 
     private func accept(_ connection: NWConnection) {
         // Bound concurrent unauthenticated attempts.
-        guard pending.count < 2 else { connection.cancel(); return }
+        guard pending.count < 4 else { connection.cancel(); return }
         let peer = PeerConnection(connection: connection, epoch: nextEpoch, handshakeOnly: true)
         nextEpoch += 1
         pending.append(peer)
@@ -94,9 +94,9 @@ final class PSKListener {
                 }
             }
         }
-        // Five-second authentication window before any session data.
+        // Short authentication window so idle connections can't hold the slots.
         Task { @MainActor [weak self, weak peer] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(3))
             guard let self, let peer, self.pending.contains(where: { $0 === peer }) else { return }
             peer.send(.reject(.authTimeout))
             peer.cancel()
@@ -241,6 +241,10 @@ final class InvitationHost {
             }
             guard hello.protocolMajor == WireProtocol.major else {
                 peer.send(.reject(.unsupportedVersion)); peer.cancel(); return
+            }
+            // A joiner can't claim this phone's own identity or a different invitation's session.
+            guard hello.peerID != localPeer, hello.sessionID == invitation.sessionID else {
+                peer.send(.reject(.invitationUsed)); peer.cancel(); return
             }
             // Host-side monotonic lifetime check; client clocks are not trusted.
             guard ProcessInfo.processInfo.systemUptime - createdAt <= Invitation.lifetime + 5 else {

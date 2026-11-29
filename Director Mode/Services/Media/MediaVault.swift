@@ -48,7 +48,11 @@ actor MediaVault {
         var handle: FileHandle
         var received: Int
         var hasher: SHA256
+        var order: Int
     }
+    private var incomingCounter = 0
+    static let maxConcurrentIncoming = 2
+    static let maxPixelSide = 20_000
 
     init(subdirectory: String = "Media") {
         root = (try? StoragePaths.excluded(subdirectory)) ?? FileManager.default.temporaryDirectory.appending(path: "Director\(subdirectory)")
@@ -90,8 +94,11 @@ actor MediaVault {
             try handle.synchronize()
             try handle.close()
             let final = finalURL(descriptor, session: session)
-            if FileManager.default.fileExists(atPath: final.path) { try FileManager.default.removeItem(at: final) }
-            try FileManager.default.moveItem(at: temp, to: final)
+            if FileManager.default.fileExists(atPath: final.path) {
+                _ = try FileManager.default.replaceItemAt(final, withItemAt: temp)
+            } else {
+                try FileManager.default.moveItem(at: temp, to: final)
+            }
         } catch {
             try? FileManager.default.removeItem(at: temp)
             if (error as NSError).code == NSFileWriteOutOfSpaceError { throw VaultError.diskFull }
@@ -102,27 +109,38 @@ actor MediaVault {
 
     // MARK: Incoming transfers
 
-    func beginIncoming(_ descriptor: MediaDescriptor, session: SessionID) throws {
+    /// Returns false when the asset is already committed here (nothing to receive).
+    @discardableResult
+    func beginIncoming(_ descriptor: MediaDescriptor, session: SessionID) throws -> Bool {
+        if exists(descriptor, session: session) { return false }
         let limit = descriptor.kind == .original ? WireProtocol.maxOriginalBytes : WireProtocol.maxReviewBytes
+        // Each side is bounded first so the product can't overflow.
         guard descriptor.byteCount > 0, descriptor.byteCount <= limit,
-              descriptor.pixelWidth > 0, descriptor.pixelHeight > 0,
+              (1...Self.maxPixelSide).contains(descriptor.pixelWidth), (1...Self.maxPixelSide).contains(descriptor.pixelHeight),
               descriptor.pixelWidth * descriptor.pixelHeight <= 80_000_000 else { throw VaultError.tooLarge }
         if let existing = incoming.removeValue(forKey: descriptor.assetID) {
             try? existing.handle.close()
             try? FileManager.default.removeItem(at: existing.tempURL)
+        }
+        // At most two transfers in flight; the oldest stalled one gives way.
+        while incoming.count >= Self.maxConcurrentIncoming, let oldest = incoming.min(by: { $0.value.order < $1.value.order })?.key {
+            cancelIncoming(oldest)
         }
         let dir = try directory(for: session)
         let temp = dir.appending(path: ".in-\(descriptor.assetID)")
         FileManager.default.createFile(atPath: temp.path, contents: nil,
                                        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         let handle = try FileHandle(forWritingTo: temp)
-        incoming[descriptor.assetID] = Incoming(descriptor: descriptor, session: session, tempURL: temp, handle: handle, received: 0, hasher: SHA256())
+        incomingCounter += 1
+        incoming[descriptor.assetID] = Incoming(descriptor: descriptor, session: session, tempURL: temp, handle: handle, received: 0,
+                                                hasher: SHA256(), order: incomingCounter)
+        return true
     }
 
     /// Append a chunk; returns the committed URL when the asset is complete and verified.
     func appendIncoming(_ asset: AssetID, offset: UInt64, data: Data) throws -> (MediaDescriptor, URL)? {
         guard var entry = incoming[asset] else { throw VaultError.unknownAsset }
-        guard Int(offset) == entry.received else { throw VaultError.outOfOrder }
+        guard offset == UInt64(entry.received) else { throw VaultError.outOfOrder }
         guard entry.received + data.count <= entry.descriptor.byteCount else { throw VaultError.sizeMismatch }
         try entry.handle.write(contentsOf: data)
         entry.hasher.update(data: data)
@@ -139,7 +157,11 @@ actor MediaVault {
             throw VaultError.hashMismatch
         }
         let final = finalURL(entry.descriptor, session: entry.session)
-        if FileManager.default.fileExists(atPath: final.path) { try FileManager.default.removeItem(at: final) }
+        // A committed asset is never replaced; a verified duplicate just confirms it again.
+        if FileManager.default.fileExists(atPath: final.path) {
+            try? FileManager.default.removeItem(at: entry.tempURL)
+            return (entry.descriptor, final)
+        }
         try FileManager.default.moveItem(at: entry.tempURL, to: final)
         return (entry.descriptor, final)
     }

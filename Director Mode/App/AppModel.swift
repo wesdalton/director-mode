@@ -103,10 +103,18 @@ final class AppModel {
     /// Host side after an authenticated hello (QR or accepted remembered invite).
     func hostSession(connection: PeerConnection, hello: Hello, sessionID: SessionID, localRole: SessionRole, resumeServiceName: String) {
         let me = Participant(peerID: localPeer, name: profile.displayName, role: localRole)
+        guard hello.peerID != localPeer else { connection.cancel(); return }
         let them = Participant(peerID: hello.peerID, name: SessionCopy.validatedName(hello.name) ?? "Partner", role: localRole.complement)
         let state = SessionState(sessionID: sessionID, photographer: localRole == .photographer ? me : them,
                                  subject: localRole == .subject ? me : them, startedAt: Date())
-        let pairSecret = LocalIdentity.pairSecret(for: hello.peerID) ?? Secrets.random()
+        // A QR join only proves possession of the code, not the claimed identity, so it always gets a
+        // fresh secret; an existing remembered partner's secret is never handed to whoever scanned.
+        let pairSecret: Data
+        if case .pairInvite = hello.purpose, let existing = LocalIdentity.pairSecret(for: hello.peerID) {
+            pairSecret = existing
+        } else {
+            pairSecret = Secrets.random()
+        }
         LocalIdentity.setPairSecret(pairSecret, for: hello.peerID)
         let resumeKey = Secrets.random()
         connection.send(.welcome(Welcome(state: state, hostPeerID: localPeer, pairSecret: Base64URL.encode(pairSecret),
@@ -116,9 +124,15 @@ final class AppModel {
         begin(state: state, link: link)
     }
 
-    /// Joiner side after a welcome.
-    func joinSession(connection: PeerConnection, welcome: Welcome, resumeServiceName: String) -> Bool {
-        guard welcome.state.role(of: localPeer) != nil,
+    /// Joiner side after a welcome. `expectedHost` is the identity from the scanned code or the invited partner.
+    func joinSession(connection: PeerConnection, welcome: Welcome, expectedHost: PeerID, resumeServiceName: String) -> Bool {
+        let s = welcome.state
+        guard session == nil, s.role(of: localPeer) != nil,
+              welcome.hostPeerID == expectedHost, s.partner(of: localPeer).peerID == expectedHost,
+              s.photographer.peerID != s.subject.peerID, s.photographer.role == .photographer, s.subject.role == .subject,
+              SessionCopy.validatedName(s.photographer.name) == s.photographer.name,
+              SessionCopy.validatedName(s.subject.name) == s.subject.name,
+              s.shots.isEmpty, s.sequence == 0, s.lifecycle == .active,
               let resumeKey = Base64URL.decode(welcome.resumeKey), resumeKey.count == 32,
               let pairSecret = Base64URL.decode(welcome.pairSecret), pairSecret.count == 32 else {
             connection.cancel()
@@ -189,7 +203,9 @@ final class AppModel {
                 let (connection, reply, resumeName) = try await availability.invite(peer.id, proposedRole: role, hello: hello)
                 switch reply {
                 case .welcome(let welcome):
-                    _ = joinSession(connection: connection, welcome: welcome, resumeServiceName: resumeName)
+                    if !joinSession(connection: connection, welcome: welcome, expectedHost: peer.id, resumeServiceName: resumeName) {
+                        banner = Toast(icon: .alert, message: "Couldn't start a session with \(peer.name).")
+                    }
                 case .reject(let reason):
                     connection.cancel()
                     banner = Toast(icon: .info, message: reason == .declined ? "\(peer.name) couldn't join right now." : "\(peer.name) is busy.")
