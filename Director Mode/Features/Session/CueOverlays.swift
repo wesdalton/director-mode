@@ -81,14 +81,18 @@ struct LiveCueOverlay: View {
                     FrameOutline(points: map.corners(frame), color: DirectorColor.cueUnmatched, dashed: true).opacity(opacity)
                 case .aim?:
                     if showTargetFrameAlways { FrameOutline(points: map.corners(frame), color: DirectorColor.cueUnmatched, dashed: true).opacity(0.5) }
-                    AimArrow(direction: snapshot.aimDirection ?? .up, magnitude: abs(snapshot.statuses.first { $0.dimension == .aim }?.error ?? 0))
-                        .position(x: viewSize.width / 2, y: viewSize.height / 2)
-                        .opacity(opacity)
+                    if let direction = snapshot.aimDirection {
+                        AimArrow(direction: direction, magnitude: snapshot.reliable ? abs(snapshot.statuses.first { $0.dimension == .aim }?.error ?? 0) : 0)
+                            .position(x: viewSize.width / 2, y: viewSize.height / 2)
+                            .opacity(opacity)
+                    }
                 case .rotate?:
                     if showTargetFrameAlways { FrameOutline(points: map.corners(frame), color: DirectorColor.cueUnmatched, dashed: true).opacity(0.5) }
-                    LevelCue(residualDegrees: snapshot.rotateDegrees ?? 0, width: viewSize.width * 0.7)
-                        .position(x: viewSize.width / 2, y: viewSize.height / 2)
-                        .opacity(opacity)
+                    if let residual = snapshot.rotateDegrees {
+                        LevelCue(residualDegrees: residual, width: viewSize.width * 0.7)
+                            .position(x: viewSize.width / 2, y: viewSize.height / 2)
+                            .opacity(opacity)
+                    }
                 case nil:
                     EmptyView()
                 }

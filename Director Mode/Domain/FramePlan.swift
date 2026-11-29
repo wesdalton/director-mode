@@ -52,13 +52,56 @@ struct FramePlan: Sendable, Equatable {
 
     var hasMeaningfulChange: Bool { !dimensions.isEmpty }
 
+    /// Where the subject will appear after the Distance step, before aiming (magnification about O).
+    var anchorAfterDistance: Point2 {
+        requestsDistance ? size.center + (referenceAnchor - size.center) * targetScale : referenceAnchor
+    }
+
+    /// Where the Aim step wants the subject, compensating for the roll still to come (§14.3).
+    var aimStageTarget: Point2 {
+        requestsRotate ? size.center + (targetAnchor - size.center).rotated(by: frame.theta) : targetAnchor
+    }
+
+    /// The live Aim error at the start of the Aim step, normalized; this is what the Photographer will be told.
+    var aimStageDisplacement: Point2 {
+        let d = aimStageTarget - anchorAfterDistance
+        return Point2(x: d.x / size.width, y: d.y / size.height)
+    }
+
     /// Subject moving down in the image means the camera must aim up; moving right means aim left.
+    /// Directions follow the live Aim-stage error so the chip matches the cue; if that error is tiny
+    /// (the other steps already place the subject), fall back to the overall displacement.
     var aimDirections: [AimDirection] {
-        let d = anchorDisplacement
-        var result: [(AimDirection, Double)] = []
-        if abs(d.y) > deadbands.placement { result.append((d.y > 0 ? .up : .down, abs(d.y))) }
-        if abs(d.x) > deadbands.placement { result.append((d.x > 0 ? .left : .right, abs(d.x))) }
-        return result.sorted { $0.1 > $1.1 }.map(\.0)
+        let stage = aimStageDisplacement
+        let d = max(abs(stage.x), abs(stage.y)) > deadbands.placement ? stage : anchorDisplacement
+        let vertical: AimDirection = d.y > 0 ? .up : .down
+        let horizontal: AimDirection = d.x > 0 ? .left : .right
+        // Same tie rule as the reducer: vertical wins ties.
+        if abs(d.y) >= abs(d.x) {
+            return abs(d.x) > deadbands.placement ? [vertical, horizontal] : [vertical]
+        }
+        return abs(d.y) > deadbands.placement ? [horizontal, vertical] : [horizontal]
+    }
+
+    enum Reachability: Equatable {
+        case ok
+        /// Stepping closer would push the subject out of view before the Aim step.
+        case lostWhileApproaching
+        /// The Aim step would need the subject outside the image.
+        case aimTargetOutside
+        /// The final position is outside the image.
+        case finalOutside
+    }
+
+    /// Whether the Photographer can keep the subject in view through every requested step.
+    var reachability: Reachability {
+        func inside(_ p: Point2, inset: Double) -> Bool {
+            p.x >= inset * size.width && p.x <= (1 - inset) * size.width && p.y >= inset * size.height && p.y <= (1 - inset) * size.height
+        }
+        if !inside(targetAnchor, inset: 0.03) { return .finalOutside }
+        if requestsAim && !inside(aimStageTarget, inset: 0.03) { return .aimTargetOutside }
+        if requestsDistance && !inside(anchorAfterDistance, inset: 0) { return .lostWhileApproaching }
+        return .ok
     }
 
     var chips: [DirectionChip] {

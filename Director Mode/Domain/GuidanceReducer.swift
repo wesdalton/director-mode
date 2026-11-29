@@ -122,6 +122,10 @@ struct GuidanceReducer: Sendable {
         var sequence: UInt64 = 0
         /// Last aligned target geometry, kept as a dimmed guide while evidence is missing (§14.4).
         var lastLiveFrame: FrameTransform?
+        /// Last measured corrections, shown dimmed while evidence is missing instead of invented defaults.
+        var lastAimDirection: AimDirection?
+        var lastRotateDegrees: Double?
+        var lastStepCloser: Bool?
     }
 
     func initialState() -> State { State() }
@@ -177,7 +181,11 @@ struct GuidanceReducer: Sendable {
                     } else {
                         inBand = abs(ex) <= policy.aimEnter && abs(ey) <= policy.aimEnter
                     }
-                    let axis = Self.dominantAxis(ex: ex, ey: ey, current: s.aimAxis, hysteresis: policy.aimAxisHysteresis)
+                    var axis = Self.dominantAxis(ex: ex, ey: ey, current: s.aimAxis, hysteresis: policy.aimAxisHysteresis)
+                    // Never keep pointing along an axis that is already in band while the other isn't.
+                    let band = was ? policy.aimLeave : policy.aimEnter
+                    if axis == .vertical, abs(ey) <= band, abs(ex) > band { axis = .horizontal }
+                    if axis == .horizontal, abs(ex) <= band, abs(ey) > band { axis = .vertical }
                     s.aimAxis = axis
                     if axis == .vertical {
                         errorValue = ey
@@ -236,6 +244,15 @@ struct GuidanceReducer: Sendable {
         statuses = statuses.map { var st = $0; st.completed = s.completed.contains($0.dimension); return st }
         let alignedFrame = issue == nil ? liveFrame(measurement: m, roll: currentRoll) : nil
         if let alignedFrame { s.lastLiveFrame = alignedFrame }
+        if issue == nil {
+            s.lastAimDirection = aimDirection ?? s.lastAimDirection
+            s.lastRotateDegrees = rotateResidual ?? s.lastRotateDegrees
+            s.lastStepCloser = stepCloser ?? s.lastStepCloser
+        } else {
+            aimDirection = s.lastAimDirection
+            rotateResidual = s.lastRotateDegrees
+            stepCloser = s.lastStepCloser
+        }
         let active = s.allMatched ? nil : dims.first(where: { !s.completed.contains($0) })
 
         let snapshot = GuidanceSnapshot(

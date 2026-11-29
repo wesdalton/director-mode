@@ -141,22 +141,18 @@ enum FrameGeometry {
 
         let minX = -bounds.margin * size.width, maxX = (1 + bounds.margin) * size.width
         let minY = -bounds.margin * size.height, maxY = (1 + bounds.margin) * size.height
-        for _ in 0..<40 {
-            let pts = corners(of: f, in: size)
-            let lo = Point2(x: pts.map(\.x).min()!, y: pts.map(\.y).min()!)
-            let hi = Point2(x: pts.map(\.x).max()!, y: pts.map(\.y).max()!)
-            let fitsX = hi.x - lo.x <= maxX - minX + 1e-9
-            let fitsY = hi.y - lo.y <= maxY - minY + 1e-9
-            if !fitsX || !fitsY {
-                f.scale = max(bounds.minScale, f.scale * 0.98)
-                continue
-            }
-            var dx = 0.0, dy = 0.0
-            if lo.x < minX { dx = minX - lo.x } else if hi.x > maxX { dx = maxX - hi.x }
-            if lo.y < minY { dy = minY - lo.y } else if hi.y > maxY { dy = maxY - hi.y }
-            f.center = f.center + Point2(x: dx, y: dy)
-            break
-        }
+        // Largest scale whose rotated bounding box fits the workspace (exact, not stepwise).
+        let c = abs(cos(f.theta)), s = abs(sin(f.theta))
+        let fitScale = min((maxX - minX) / (size.width * c + size.height * s),
+                           (maxY - minY) / (size.width * s + size.height * c))
+        f.scale = max(bounds.minScale, min(f.scale, fitScale))
+        let pts = corners(of: f, in: size)
+        let lo = Point2(x: pts.map(\.x).min()!, y: pts.map(\.y).min()!)
+        let hi = Point2(x: pts.map(\.x).max()!, y: pts.map(\.y).max()!)
+        var dx = 0.0, dy = 0.0
+        if lo.x < minX { dx = minX - lo.x } else if hi.x > maxX { dx = maxX - hi.x }
+        if lo.y < minY { dy = minY - lo.y } else if hi.y > maxY { dy = maxY - hi.y }
+        f.center = f.center + Point2(x: dx, y: dy)
         return f
     }
 
@@ -200,11 +196,11 @@ enum FrameGeometry {
     /// it fits instead of shrinking the frame.
     static func rotated(_ start: FrameTransform, to theta: Double, in size: ImageSize, bounds: EditorBounds = .standard) -> FrameTransform {
         let target = min(max(theta, -bounds.maxTheta), bounds.maxTheta)
+        // An angle "fits" only if the frame stays in bounds with its centre and scale unchanged.
         func fitting(_ t: Double) -> FrameTransform? {
             var f = start
             f.theta = t
-            let c = clamped(f, in: size, bounds: bounds)
-            return abs(c.scale - start.scale) < 1e-9 ? c : nil
+            return isWithinBounds(f, in: size, bounds: bounds) ? f : nil
         }
         if let f = fitting(target) { return f }
         guard fitting(start.theta) != nil else { var f = start; f.theta = target; return clamped(f, in: size, bounds: bounds) }

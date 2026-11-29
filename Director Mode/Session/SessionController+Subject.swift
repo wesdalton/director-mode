@@ -73,7 +73,7 @@ extension SessionController {
         let review = shot.review
         Task {
             guard let data = await vault.data(review, session: session) else {
-                draft?.detectionFinished = true
+                if draft?.shotID == shot.id { draft?.detectionFinished = true }
                 return
             }
             let poses = await detector(data)
@@ -159,18 +159,26 @@ extension SessionController {
         guard let reference = d.reference else {
             return d.detectionFinished ? "Couldn't find a person to guide. Shoot again with no changes." : "Finding the person in this shot…"
         }
-        let a = reference.anchor
-        let aStar = FrameGeometry.targetAnchor(for: a, frame: d.frame, in: d.size)
-        if aStar.x < 0 || aStar.x > d.size.width || aStar.y < 0 || aStar.y > d.size.height {
-            return "Keep the person inside the new frame"
+        guard reference.size > 0, reference.quality >= AutoFrame.minimumQuality else {
+            return "The person in this shot is too hard to measure. Shoot again with no changes."
         }
-        return nil
+        // An unmeasured tilt can't anchor a Rotate request (§13.3: no reliable roll means θ = 0).
+        if d.plan.requestsRotate, state.currentShot?.referenceRoll == nil {
+            return "This shot's tilt wasn't measured. Remove Rotate or shoot again."
+        }
+        switch d.plan.reachability {
+        case .ok: return nil
+        case .finalOutside: return "Keep the person inside the new frame"
+        case .aimTargetOutside: return "Rotate less or move the frame toward the person"
+        case .lostWhileApproaching: return "Move the frame toward the person so they stay in view"
+        }
     }
 
     func sendInstruction() {
         guard sendDisabledReason == nil, let d = draft, let reference = d.reference, let shot = state.currentShot, shot.id == d.shotID else { return }
         let instruction = d.plan.makeInstruction(id: InstructionID(), revision: state.latestInstructionRevision + 1, shot: shot,
                                                  observation: reference, referenceRoll: shot.referenceRoll ?? 0)
+        // (Rotate is never requested when referenceRoll is nil; see sendDisabledReason.)
         submit(.sendInstruction(instruction))
     }
 
