@@ -130,7 +130,7 @@ struct PartnerRow: View {
                     .buttonStyle(DirectorButtonStyle(kind: .secondary))
                     .fixedSize()
                     .disabled(isPairing)
-                    .accessibilityLabel("Pair with \(peer.name)")
+                    .accessibilityLabel(isPairing ? "Waiting for \(peer.name)" : "Pair with \(peer.name)")
             } else {
                 Button("Show code", action: showCode)
                     .buttonStyle(.directorText)

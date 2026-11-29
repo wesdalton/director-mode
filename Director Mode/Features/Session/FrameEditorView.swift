@@ -20,9 +20,12 @@ struct FrameEditorView: View {
                     .padding(.horizontal, Spacing.inset)
                     .padding(.vertical, Spacing.x8)
             }
-            .scrollDisabled(!typeSize.isAccessibilitySize)
+            // Scrolls whenever the content is taller than the screen (small phones, large text); drags that
+            // start on the photo still edit the frame.
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .overlay(alignment: .bottom) {
+        // The toast gets its own space instead of covering Send / Shoot again.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             SessionToastRegion(controller: controller).padding(.bottom, Spacing.x8)
         }
         .foregroundStyle(DirectorColor.textPrimary)
@@ -403,7 +406,14 @@ private struct FrameAccessibility: ViewModifier {
     func body(content: Content) -> some View {
         let chips = draft.plan.chips.map(\.text).joined(separator: ", ")
         content
-            .accessibilityElement(children: .contain)
+            // One focusable element so VoiceOver reaches the adjustment actions.
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.allowsDirectInteraction)
+            .accessibilityActions {
+                ForEach(draft.candidates) { candidate in
+                    Button("Choose person \(candidate.id + 1)") { controller.selectReference(candidate) }
+                }
+            }
             .accessibilityLabel("Next shot frame")
             .accessibilityValue(chips.isEmpty ? "Same as this shot" : chips)
             .accessibilityAction(named: "Move left") { nudge(dx: -0.01, dy: 0) }

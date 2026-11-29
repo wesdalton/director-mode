@@ -32,7 +32,7 @@ struct RootView: View {
         }
         .sheet(item: $model.incomingInvite) { invite in
             IncomingInviteView(model: model, invite: invite)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .interactiveDismissDisabled()
         }
         .task { await model.bootstrap() }
@@ -66,6 +66,7 @@ struct IncomingInviteView: View {
     }
 
     var body: some View {
+        ScrollView {
         VStack(spacing: Spacing.x24) {
             InitialsAvatar(name: inviterName, size: 64)
             VStack(spacing: Spacing.x8) {
@@ -78,7 +79,9 @@ struct IncomingInviteView: View {
             }
         }
         .padding(Spacing.x24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
         .background(DirectorColor.bgSurface)
     }
 }

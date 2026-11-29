@@ -112,6 +112,7 @@ struct EndSessionSheet: View {
 
     var body: some View {
         let warnings = SessionCopy.endWarnings(controller.state, captureInFlight: controller.captureInFlight)
+        ScrollView {
         VStack(alignment: .leading, spacing: Spacing.x16) {
             Text("End session?").directorFont(.title)
             Text("You and \(controller.partnerName) will both see the photos you kept.")
@@ -149,7 +150,9 @@ struct EndSessionSheet: View {
         }
         .foregroundStyle(DirectorColor.textPrimary)
         .padding(Spacing.x24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
         .background(DirectorColor.bgSurface)
     }
 }
@@ -157,13 +160,14 @@ struct EndSessionSheet: View {
 /// Toast region that reserves its own space above the bottom controls and never covers End/Done.
 struct SessionToastRegion: View {
     let controller: SessionController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if let toast = controller.toast {
                 ToastBanner(icon: toast.icon, message: toast.message, actionTitle: toast.action?.title,
                             action: toast.action.map { action in { controller.performToastAction(action) } })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .id(toast.id)
             }
         }

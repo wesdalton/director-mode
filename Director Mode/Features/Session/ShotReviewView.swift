@@ -38,6 +38,13 @@ struct ShotReviewView: View {
                 decisionButton(icon: .check, label: "Keep") { decide(.kept) }
             }
             .disabled(controller.pending != nil)
+            if controller.pending != nil {
+                HStack(spacing: Spacing.x8) {
+                    ProgressView().tint(DirectorColor.textSecondary)
+                    Text("Updating…").directorFont(.caption).foregroundStyle(DirectorColor.textSecondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
 
             SessionToastRegion(controller: controller)
         }

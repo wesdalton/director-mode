@@ -57,7 +57,10 @@ extension SessionController {
     }
 
     func toggleFlash() {
-        guard flashDisabledReason == nil else { return }
+        if let reason = flashDisabledReason {
+            show(Toast(icon: .info, message: reason))
+            return
+        }
         flashOn.toggle()
     }
 
@@ -259,7 +262,7 @@ extension SessionController {
 
     func handlePose(_ sample: PoseSample) {
         guard localRole == .photographer, let reducer = guidanceReducer, let instruction = state.activeInstruction,
-              foreground, !partnerPaused else { return }
+              foreground, !partnerPaused, !activeGalleryPresented else { return }
         let size = instruction.imageSize
         let observations = SubjectTracking.mergeDuplicates(sample.persons.map { $0.observation(in: size) }.filter { $0.size > 0 })
         let (picked, ambiguous) = SubjectTracking.pick(observations, predicted: trackedAnchor ?? instruction.referenceObservation.anchor,

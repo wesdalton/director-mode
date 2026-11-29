@@ -121,7 +121,14 @@ struct JoinSessionView: View {
         phase = .scanning
         scanner.onCode = { code in handle(code) }
         scanner.isPaused = false
-        do { try await scanner.start() } catch { phase = .denied }
+        do {
+            try await scanner.start()
+        } catch CameraError.notAuthorized {
+            phase = .denied
+        } catch {
+            message = "The camera is busy or unavailable. Close other camera apps and try again."
+            phase = .failed
+        }
     }
 
     private func resumeScanning() {

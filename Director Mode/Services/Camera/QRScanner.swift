@@ -87,6 +87,8 @@ struct QRScannerView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            // The connection only exists once the scanner session has its input; rotate it whenever it appears.
+            if let c = previewLayer.connection, c.isVideoRotationAngleSupported(90), c.videoRotationAngle != 90 { c.videoRotationAngle = 90 }
             // Restrict decoding to the visible guide square.
             let side = min(bounds.width, bounds.height) * 0.7
             let guide = CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
@@ -105,7 +107,7 @@ struct QRScannerView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: ScannerUIView, context: Context) {}
+    func updateUIView(_ view: ScannerUIView, context: Context) { view.setNeedsLayout() }
 }
 
 enum QRCodeImage {

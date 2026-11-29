@@ -20,7 +20,7 @@ struct PhotographerSessionView: View {
                     banner
                         .padding(Spacing.x12)
                     #if DEBUG
-                    if let debug = controller.poseDebug, controller.state.activeInstruction != nil {
+                    if ProcessInfo.processInfo.arguments.contains("-PoseDebug"), let debug = controller.poseDebug, controller.state.activeInstruction != nil {
                         Text(debug).font(.caption2.monospacedDigit()).foregroundStyle(.white)
                             .padding(4).background(.black.opacity(0.6), in: .rect(cornerRadius: 4))
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -111,7 +111,10 @@ struct PhotographerSessionView: View {
             ShutterButton(mode: shutterMode, action: controller.capture)
                 .accessibilityHint(controller.shutterDisabledReason ?? (controller.state.activeInstruction != nil && controller.guidance?.allMatched != true ? "Not matched yet. You can still shoot." : ""))
             Spacer()
-            Button(action: controller.toggleZoom) {
+            Button {
+                // Explain instead of silently ignoring the tap.
+                if let reason = controller.zoomDisabledReason { controller.show(Toast(icon: .info, message: reason)) } else { controller.toggleZoom() }
+            } label: {
                 Text(controller.zoomTwoX ? "2×" : "1×")
                     .font(.custom("Inter-SemiBold", size: 15, relativeTo: .callout)).monospacedDigit()
                     .foregroundStyle(controller.zoomTwoX ? DirectorColor.amber : DirectorColor.textPrimary)
@@ -120,7 +123,6 @@ struct PhotographerSessionView: View {
                     .frame(width: 52, height: 52)
             }
             .buttonStyle(PressableStyle())
-            .disabled(controller.zoomDisabledReason != nil)
             .opacity(controller.zoomDisabledReason == nil ? 1 : 0.45)
             .accessibilityLabel("Zoom \(controller.zoomTwoX ? "2 times" : "1 times")")
             .accessibilityHint(controller.zoomDisabledReason ?? "Switches between 1× and 2×")

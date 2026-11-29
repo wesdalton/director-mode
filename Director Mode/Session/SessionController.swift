@@ -93,7 +93,13 @@ final class SessionController: Identifiable {
     var showRoleToast: Bool
     var endSheetPresented = false
     var galleryPresented = false
-    var activeGalleryPresented = false
+    /// The Photographer can't shoot while browsing, so guidance pauses (§7.4).
+    var activeGalleryPresented = false {
+        didSet {
+            guard localRole == .photographer, activeGalleryPresented != oldValue else { return }
+            if activeGalleryPresented { revokeGuidanceOnPhotographer() } else { guidanceState = GuidanceReducer.State() }
+        }
+    }
     var galleryInitialSelection: ShotID?
     var localPendingEnd = false
     var exports: [ExportBatch] = []
@@ -602,7 +608,7 @@ final class SessionController: Identifiable {
 
     private func tickWatchdog() {
         let now = ProcessInfo.processInfo.systemUptime
-        if localRole == .photographer, foreground, !partnerPaused, let reducer = guidanceReducer, var m = lastMeasurement, now - m.frameTime > 0.3 {
+        if localRole == .photographer, foreground, !partnerPaused, !activeGalleryPresented, let reducer = guidanceReducer, var m = lastMeasurement, now - m.frameTime > 0.3 {
             // No fresh pose sample: re-evaluate so staleness revokes readiness.
             m.subjectIssue = .staleMeasurement
             let (s, snapshot) = reducer.reduce(guidanceState, measurement: m, now: now)

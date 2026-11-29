@@ -67,6 +67,10 @@ struct SessionGalleryView: View {
                 selected = initial
             }
         }
+        .onDisappear {
+            // A new review can close the active gallery; reopen it where the user was (§7.4).
+            if context == .active, let selected { controller.galleryInitialSelection = selected }
+        }
         .toolbar {
             switch context {
             case .ended:
@@ -77,7 +81,7 @@ struct SessionGalleryView: View {
                 }
             case .active:
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Back to camera", action: onDone)
+                    Button(controller.localRole == .photographer ? "Back to camera" : "Back to session", action: onDone)
                 }
             case .history:
                 ToolbarItem(placement: .principal) { EmptyView() }
@@ -176,6 +180,8 @@ struct PhotoDetailView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            // While zoomed, dragging pans the photo instead of paging.
+            .scrollDisabled(zoom > 1)
             .onChange(of: current) { zoom = 1 }
 
             if shots.count > 1 {

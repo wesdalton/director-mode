@@ -74,10 +74,11 @@ struct IconButton: View {
 struct PressableStyle: ButtonStyle {
     var scale: CGFloat = 0.96
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(!isEnabled ? 0.4 : (configuration.isPressed ? 0.75 : 1))
             .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }

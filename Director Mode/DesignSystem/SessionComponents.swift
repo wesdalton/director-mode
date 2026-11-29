@@ -39,9 +39,9 @@ struct SessionBar: View {
             .accessibilityLabel("\(partnerName), \(quality.text)\(isDemo ? ", demo session" : "")")
             Spacer(minLength: Spacing.x8)
             if let flash {
+                // Stays tappable when unavailable so the tap can explain why.
                 IconButton(icon: flash.isOn ? .zap : .zapOff, label: flash.isOn ? "Flash on" : "Flash off",
                            tint: flash.isOn ? DirectorColor.amber : DirectorColor.textPrimary, action: flash.toggle)
-                    .disabled(!flash.isEnabled)
                     .opacity(flash.isEnabled ? 1 : 0.45)
                     .accessibilityHint(flash.disabledReason ?? "Toggles the still-photo flash")
             }
