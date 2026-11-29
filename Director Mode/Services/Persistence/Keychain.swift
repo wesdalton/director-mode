@@ -6,7 +6,10 @@ import Security
 enum Keychain {
     static let service = "director.secrets"
 
-    static func data(account: String) -> Data? {
+    static func data(account: String) -> Data? { read(account: account).data }
+
+    /// Data plus the raw status, so "not found" can be told apart from a temporary Keychain error.
+    static func read(account: String) -> (data: Data?, status: OSStatus) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -15,8 +18,8 @@ enum Keychain {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status == errSecSuccess ? result as? Data : nil, status)
     }
 
     @discardableResult
@@ -76,12 +79,14 @@ enum Secrets {
 /// Stable device-local peer identity plus remembered-partner pair secrets.
 enum LocalIdentity {
     static let peerID: PeerID = {
-        if let data = Keychain.data(account: "local-peer-id"), let text = String(data: data, encoding: .utf8),
-           let id = PeerID(string: text) {
+        let (data, status) = Keychain.read(account: "local-peer-id")
+        if let data, let text = String(data: data, encoding: .utf8), let id = PeerID(string: text) {
             return id
         }
         let id = PeerID()
-        Keychain.set(Data(id.description.utf8), account: "local-peer-id")
+        // Only a genuinely missing identity is replaced; on any other Keychain error this launch uses a
+        // temporary ID and the stored one survives for next time.
+        if status == errSecItemNotFound { Keychain.set(Data(id.description.utf8), account: "local-peer-id") }
         return id
     }()
 

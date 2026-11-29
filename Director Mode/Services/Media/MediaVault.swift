@@ -214,8 +214,20 @@ actor MediaVault {
         try? FileManager.default.removeItem(at: finalURL(descriptor, session: session))
     }
 
-    /// Startup reconciliation: remove partial temporary files from interrupted transactions.
+    /// Demo builds only: start each launch with an empty media folder.
+    func removeAllSessions() {
+        guard let sessions = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        sessions.forEach { try? FileManager.default.removeItem(at: $0) }
+    }
+
+    /// Startup reconciliation: remove partial temporary files from interrupted transactions and share copies
+    /// left behind if the app stopped while a share sheet was open.
     func cleanupTemporaryFiles() {
+        let tmp = FileManager.default.temporaryDirectory
+        for url in (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
+        where url.lastPathComponent.hasPrefix("share-") {
+            try? FileManager.default.removeItem(at: url)
+        }
         guard let sessions = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         for dir in sessions {
             guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }

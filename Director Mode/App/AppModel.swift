@@ -57,7 +57,16 @@ final class AppModel {
     func bootstrap() async {
         DirectorFonts.register()
         await vault.cleanupTemporaryFiles()
-        if mode == .live { try? await repository?.markAbandonedAsPendingEnd() }
+        if mode == .demo { await vault.removeAllSessions() }
+        if mode == .live, let repository {
+            try? await repository.markAbandonedAsPendingEnd()
+            // Startup fallback for §10.4: unkept pixels of finished sessions are never kept around.
+            for state in await repository.finishedStates() {
+                var keep = Set<AssetID>()
+                for shot in state.keptShots { keep.insert(shot.original.assetID); keep.insert(shot.review.assetID) }
+                await vault.purge(session: state.sessionID, keeping: keep)
+            }
+        }
         #if DIRECTOR_DEMO
         if mode == .demo {
             let director = DemoDirector(app: self)
@@ -292,6 +301,7 @@ final class AppModel {
             }
         }
         controller.exports = exports
+        controller.markPartnerExportsUnavailable()
         await controller.loadLocalAvailability()
         return controller
     }

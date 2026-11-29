@@ -130,6 +130,7 @@ extension SessionController {
                 enqueueSend(committed.id, committed.review)
                 enqueueSend(committed.id, committed.original)
                 if let image = await vault.image(review, session: session, maxPixel: 1440) { reviewImages[committed.id] = image }
+                pruneReviewImages()
             } catch let error as VaultError where error == .diskFull {
                 self.authority?.failCapture()
                 captureInFlight = false

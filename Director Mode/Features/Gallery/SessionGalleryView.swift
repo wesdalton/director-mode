@@ -277,14 +277,15 @@ struct ZoomablePhoto: View {
 }
 
 extension SessionController {
-    var isSaving: Bool { !savingBatches.isEmpty || latestExportSummary?.isInProgress == true }
+    /// Only this phone's in-flight writes lock the Save buttons; a partner who never answers doesn't.
+    var isSaving: Bool { !savingBatches.isEmpty }
 
     var missingKeptOriginals: Int {
         state.keptShots.filter { !availableOriginals.contains($0.original.assetID) }.count
     }
 
     var unacknowledgedKeptCount: Int {
-        guard localRole == .photographer else { return 0 }
+        guard localRole == .photographer, !partnerLeft, linkQuality != .unreachable else { return 0 }
         let kept = Set(state.keptShots.map(\.original.assetID))
         return unacknowledged.keys.filter(kept.contains).count
     }

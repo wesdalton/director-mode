@@ -118,7 +118,7 @@ struct ExportBatch: Codable, Sendable, Equatable {
             case .saved: return make("Saved to both phones", complete: true)
             case .pending: return make("Saved here · waiting for \(partnerName)", progress: true)
             case .declined: return make("Saved here · \(partnerName) hasn't saved yet")
-            case .unavailable: return make("Saved here · \(partnerName)'s phone isn't reachable", action: true)
+            case .unavailable: return make("Saved here · \(partnerName)'s phone isn't reachable")
             case .partial(let n): return make("Saved here · \(n) of \(total) saved on \(partnerName)'s phone", action: true)
             default: return make("Saved here · couldn't save on \(partnerName)'s phone", action: true)
             }

@@ -72,7 +72,7 @@ struct HistoryRow: View {
                 Text("\(summary.startedAt.formatted(.dateTime.month(.abbreviated).day().year())) · \(summary.keptCount) kept")
                     .directorFont(.caption).foregroundStyle(DirectorColor.textSecondary).monospacedDigit()
                 if summary.localPendingEnd || summary.lifecycle == .active {
-                    Text("Ended on this phone · will update when reconnected")
+                    Text("Ended on this phone")
                         .directorFont(.caption).foregroundStyle(DirectorColor.amber)
                 }
             }

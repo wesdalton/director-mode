@@ -25,6 +25,7 @@ extension SessionController {
             guard let (descriptor, _) = try await vault.appendIncoming(asset, offset: offset, data: data) else { return }
             if descriptor.kind == .review, let shot = state.shots.first(where: { $0.review.assetID == descriptor.assetID }) {
                 if let image = await vault.image(descriptor, session: state.sessionID, maxPixel: 1440) { reviewImages[shot.id] = image }
+                pruneReviewImages()
             }
             // The shot was dropped while this finished (e.g. the session ended): keep nothing it doesn't need.
             guard state.expectedMedia(shotID: state.shots.first { $0.original == descriptor || $0.review == descriptor }?.id ?? ShotID(),
@@ -48,13 +49,20 @@ extension SessionController {
         }
     }
 
+    /// Marks which originals are on this phone; full-size review images are only kept for the shots on screen.
     func loadLocalAvailability() async {
-        for shot in state.shots {
-            if await vault.exists(shot.original, session: state.sessionID) { availableOriginals.insert(shot.original.assetID) }
-            if reviewImages[shot.id] == nil, let image = await vault.image(shot.review, session: state.sessionID, maxPixel: 1440) {
-                reviewImages[shot.id] = image
-            }
+        for shot in state.shots where await vault.exists(shot.original, session: state.sessionID) {
+            availableOriginals.insert(shot.original.assetID)
         }
+        for shot in [state.currentShot, state.keptShots.last].compactMap({ $0 }) where reviewImages[shot.id] == nil {
+            if let image = await vault.image(shot.review, session: state.sessionID, maxPixel: 1440) { reviewImages[shot.id] = image }
+        }
+    }
+
+    /// Keep only the current shot and the latest kept shot in memory (~6 MB each); galleries load thumbnails.
+    func pruneReviewImages() {
+        let needed = Set([state.currentShot?.id, state.keptShots.last?.id].compactMap { $0 })
+        for id in reviewImages.keys where !needed.contains(id) { reviewImages.removeValue(forKey: id) }
     }
 
     func reviewImage(for shot: ShotRecord) -> UIImage? { reviewImages[shot.id] }

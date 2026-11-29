@@ -108,7 +108,10 @@ actor HistoryRepository {
         let record: SessionRecordModel
         if let existing = try modelContext.fetch(FetchDescriptor<SessionRecordModel>(predicate: #Predicate { $0.sessionID == id })).first {
             record = existing
-            guard Int(state.sequence) >= existing.lastSequence || pendingEnd != existing.localPendingEnd else { return }
+            // Never go backwards; at the same sequence only a newly recorded local end is written.
+            let seq = Int(state.sequence)
+            if seq < existing.lastSequence { return }
+            if seq == existing.lastSequence, !(pendingEnd && !existing.localPendingEnd) { return }
         } else {
             record = SessionRecordModel(sessionID: id, partnerPeerID: partner.peerID.raw, partnerName: partner.name,
                                         localRole: localRole.rawValue, startedAt: state.startedAt,
@@ -122,7 +125,8 @@ actor HistoryRepository {
         record.keptCount = state.keptShots.count
         record.capturedCount = state.capturedCount
         record.lastSequence = Int(state.sequence)
-        record.localPendingEnd = pendingEnd && state.lifecycle != .ended
+        // A local end is sticky until the session is reconciled as ended.
+        record.localPendingEnd = (pendingEnd || record.localPendingEnd) && state.lifecycle != .ended
         try modelContext.save()
     }
 
@@ -191,6 +195,13 @@ actor HistoryRepository {
             existing.name = name
             try modelContext.save()
         }
+    }
+
+    /// Sessions that are over on this phone (ended, or ended locally), for startup cleanup.
+    func finishedStates() -> [SessionState] {
+        let records = (try? modelContext.fetch(FetchDescriptor<SessionRecordModel>())) ?? []
+        return records.filter { $0.lifecycle == SessionLifecycle.ended.rawValue || $0.localPendingEnd }
+            .compactMap { try? WireCoding.decoder.decode(SessionState.self, from: $0.stateData) }
     }
 
     func markAbandonedAsPendingEnd() throws {

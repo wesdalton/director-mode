@@ -29,20 +29,21 @@ extension SessionController {
         if let existing = exports.first(where: { Set($0.request.items) == Set(items) && Set($0.request.destinations) == Set(destinations) }) {
             let summary = existing.summary(local: localPeer, partner: destinations.count > 1 ? partner.peerID : nil, partnerName: partnerName)
             if summary.isComplete { show(Toast(icon: .circleCheck, message: summary.text)); return }
+            // A possibly-completed save is only repeated through its explicit Retry (§15.2).
+            if existing.states[localPeer]?.values.contains(.uncertain) == true {
+                reportExportSummary(existing.request.batchID)
+                return
+            }
             await retryExport(existing.request.batchID)
             return
         }
 
         let request = ExportRequest(batchID: BatchID(), sessionID: state.sessionID, items: items, destinations: destinations,
                                     initiator: localPeer, createdAt: Date())
-        var batch = ExportBatch(request: request)
+        let batch = ExportBatch(request: request)
         if destinations.contains(partner.peerID) {
-            if linkAvailable {
-                link.send(.exportRequest(request))
-            } else {
-                // Re-sent automatically after reconnecting (resendPendingExportRequests).
-                batch.setAll(.unavailable, device: partner.peerID)
-            }
+            // Offline: stays pending and is re-sent after reconnecting (resendPendingExportRequests).
+            if linkAvailable { link.send(.exportRequest(request)) }
         }
         exports.append(batch)
         await persistExportsNow()
@@ -57,14 +58,24 @@ extension SessionController {
         let request = exports[index].request
         if !(await PhotoLibraryWriter.authorize()) {
             for item in request.items { setLocalExport(.failed, batchID: batchID, item: item) }
-            show(Toast(icon: .alert, message: "Photos access is off for Director.", action: .openSettings, duration: nil))
-            reportExportSummary(batchID)
+            show(Toast(icon: .alert, message: "Photos access is off for Director. Turn it on in Settings to save.", action: .openSettings, duration: nil))
             return
         }
         for item in request.items {
             guard let shot = state.shot(item.shotID) else { continue }
             let state = exports.first { $0.request.batchID == batchID }?.states[localPeer]?[item.assetID]
             if state == .saved || state == .writing { continue }
+            // The same photo may already be in Photos from another save (all kept vs. this photo).
+            switch localStateElsewhere(item, excluding: batchID) {
+            case .saved?:
+                setLocalExport(.saved, batchID: batchID, item: item)
+                continue
+            case .uncertain?, .writing?:
+                setLocalExport(.uncertain, batchID: batchID, item: item)
+                continue
+            default:
+                break
+            }
             guard await vault.exists(shot.original, session: self.state.sessionID) else {
                 setLocalExport(.awaitingAsset, batchID: batchID, item: item)
                 continue
@@ -83,6 +94,16 @@ extension SessionController {
         reportExportSummary(batchID)
     }
 
+    /// This phone's result for the same original in any other batch.
+    func localStateElsewhere(_ item: ExportItem, excluding batchID: BatchID) -> AssetExportState? {
+        let states = exports.filter { $0.request.batchID != batchID && $0.request.items.contains(item) }
+            .compactMap { $0.states[localPeer]?[item.assetID] }
+        if states.contains(.saved) { return .saved }
+        if states.contains(.uncertain) { return .uncertain }
+        if states.contains(.writing) { return .writing }
+        return nil
+    }
+
     private func setLocalExport(_ assetState: AssetExportState, batchID: BatchID, item: ExportItem) {
         guard let index = exports.firstIndex(where: { $0.request.batchID == batchID }) else { return }
         exports[index].set(assetState, device: localPeer, asset: item.assetID)
@@ -98,7 +119,8 @@ extension SessionController {
         // Only the initiator reports both phones; the partner reports its own save.
         let includesPartner = batch.request.initiator == localPeer && batch.request.destinations.contains(partner.peerID)
         let summary = batch.summary(local: localPeer, partner: includesPartner ? partner.peerID : nil, partnerName: partnerName)
-        let action: ToastAction? = summary.needsAction ? .retryExport(batchID) : nil
+        let localFailed = batch.states[localPeer]?.values.contains(.failed) == true
+        let action: ToastAction? = !summary.needsAction ? nil : (localFailed && PhotoLibraryWriter.isDenied ? .openSettings : .retryExport(batchID))
         show(Toast(icon: summary.isComplete ? .circleCheck : (summary.needsAction ? .alert : .loader), message: summary.text,
                    action: action, duration: summary.isComplete ? 3 : nil))
     }
@@ -148,9 +170,14 @@ extension SessionController {
 
     func retryExport(_ batchID: BatchID) async {
         guard let index = exports.firstIndex(where: { $0.request.batchID == batchID }) else { return }
-        // Retry only unresolved local destinations; the partner retries its own on request.
+        // Retry only unresolved local destinations; the partner retries its own on request. An explicit
+        // Retry of a possibly-completed save clears that state everywhere so it is written once more.
         for item in exports[index].unresolvedAssets(for: localPeer) {
-            if exports[index].states[localPeer]?[item.assetID] == .uncertain || exports[index].states[localPeer]?[item.assetID] == .failed {
+            let s = exports[index].states[localPeer]?[item.assetID]
+            if s == .uncertain || s == .failed {
+                for j in exports.indices where exports[j].states[localPeer]?[item.assetID] == .uncertain {
+                    exports[j].states[localPeer]?[item.assetID] = .failed
+                }
                 exports[index].states[localPeer]?[item.assetID] = .pendingConsent
             }
         }
@@ -166,16 +193,36 @@ extension SessionController {
         }
     }
 
-    func persistExports() {
-        guard let repository else { return }
-        let batches = exports, session = state.sessionID
-        Task { try? await repository.saveExports(batches, session: session) }
+    /// Export saves are chained so an older snapshot can never land after a newer one.
+    func persistExports() { _ = enqueueExportSave() }
+
+    @discardableResult
+    func enqueueExportSave() -> Task<Void, Never>? {
+        guard let repository else { return nil }
+        let batches = exports, session = state.sessionID, previous = exportSaveTask
+        let task = Task {
+            await previous?.value
+            try? await repository.saveExports(batches, session: session)
+        }
+        exportSaveTask = task
+        return task
     }
 
     /// Awaited save, used before PhotoKit writes so a crash can be reported as "may have completed".
     func persistExportsNow() async {
-        guard let repository else { return }
-        try? await repository.saveExports(exports, session: state.sessionID)
+        await enqueueExportSave()?.value
+    }
+
+    /// The partner can no longer answer (left, or this is History): its pending saves become unavailable.
+    func markPartnerExportsUnavailable() {
+        var changed = false
+        for i in exports.indices where exports[i].request.destinations.contains(partner.peerID) {
+            for (asset, value) in exports[i].states[partner.peerID] ?? [:] where value.isPending {
+                exports[i].states[partner.peerID]?[asset] = .unavailable
+                changed = true
+            }
+        }
+        if changed { persistExports() }
     }
 
     /// After reconnecting, re-ask the partner for any of our batches it never answered.

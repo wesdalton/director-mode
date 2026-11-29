@@ -111,6 +111,8 @@ final class SessionController: Identifiable {
     @ObservationIgnored var sizeHistory: [Double] = []
     @ObservationIgnored var unacknowledged: [AssetID: (ShotID, MediaDescriptor)] = [:]
     @ObservationIgnored var mediaQueue: Task<Void, Never>?
+    @ObservationIgnored var persistTask: Task<Void, Never>?
+    @ObservationIgnored var exportSaveTask: Task<Void, Never>?
     /// Manifests and chunks are handled strictly in arrival order by one consumer.
     @ObservationIgnored var mediaInbox: AsyncStream<MediaInboxItem>.Continuation?
     @ObservationIgnored var mediaInboxTask: Task<Void, Never>?
@@ -286,6 +288,7 @@ final class SessionController: Identifiable {
         case .leave:
             partnerLeft = true
             if state.lifecycle == .active { linkQuality = .unreachable }
+            markPartnerExportsUnavailable()
         case .ping, .pong, .hello, .welcome, .reject, .inviteWaiting:
             break
         }
@@ -460,6 +463,8 @@ final class SessionController: Identifiable {
         camera?.stop()
         updateIdleTimer()
         persist()
+        // Unkept pixels are removed now; only photos already kept stay (§10.4).
+        purgeUnkept()
         galleryPresented = true
         link.close()
         onEnded?(self)
@@ -490,10 +495,14 @@ final class SessionController: Identifiable {
 
     // MARK: Lifecycle
 
+    /// Saves are chained so they reach the store in the order they were made.
     func persist() {
         guard let repository else { return }
-        let snapshot = state, peer = localPeer, pendingEnd = localPendingEnd
-        Task { try? await repository.save(state: snapshot, localPeer: peer, pendingEnd: pendingEnd) }
+        let snapshot = state, peer = localPeer, pendingEnd = localPendingEnd, previous = persistTask
+        persistTask = Task {
+            await previous?.value
+            try? await repository.save(state: snapshot, localPeer: peer, pendingEnd: pendingEnd)
+        }
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
@@ -562,9 +571,17 @@ final class SessionController: Identifiable {
     }
 
     /// Leave the ended session; foreground-only peer work stops, receipts already recorded remain.
+    func purgeUnkept() {
+        var keep = Set<AssetID>()
+        for shot in state.keptShots { keep.insert(shot.original.assetID); keep.insert(shot.review.assetID) }
+        let vault = self.vault, session = state.sessionID
+        Task { await vault.purge(session: session, keeping: keep) }
+    }
+
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        markPartnerExportsUnavailable()
         watchdog?.cancel()
         mediaInbox?.finish()
         camera?.stop()

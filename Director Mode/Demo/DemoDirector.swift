@@ -24,6 +24,7 @@ final class DemoDirector {
     }
 
     func seed() async {
+        await partnerVault.removeAllSessions()
         if app.profile.name == nil { app.profile.name = "Jess" }
         guard let repository = app.repository, await repository.sessions().isEmpty else { return }
         await seedEnded(partner: "Priya", peer: PeerID(UUID(uuidString: "00000000-0000-4000-8000-00000000b001")!),
