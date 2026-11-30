@@ -19,7 +19,13 @@ Instead of QUIC with a Keychain/X.509 identity (swift-certificates/SwiftASN1), S
   resource chunks), handshake-only limits before auth, 5 s auth timeout, two pending unauthenticated connections max.
 - **Preview:** 540×720 JPEG (q 0.5) at ≤15 fps, latest-wins (a frame is dropped if the previous one hasn't been handed
   to the network), tagged with media epoch and frame ID. Resources are SHA-256 verified before a durable receipt.
-- **Health:** 1 s ping, reconnect after 3 s of silence, backoff 0.5–8 s, "can't reach" surface after 30 s.
+- **Health:** 1 s ping. After 3 s without any bytes the UI shows "Connection slow"; the connection is only
+  dropped after 15 s of silence (TCP drop time 20 s), because peer-to-peer Wi-Fi routinely stalls for a few seconds,
+  especially while a photo is moving. Reconnect dials the partner's last address and the host's resume port directly
+  (sent as `resumeHint`), falling back to Bonjour; backoff 0.3–3 s; "can't reach" surface after 30 s.
+- **Transfers:** the review image is sent at capture; the full original only after the Subject keeps the shot. After a
+  reconnect the receiver reports bytes received per unfinished asset (`transferProgress`) and the sender continues
+  from there instead of starting over.
 
 ## Why
 

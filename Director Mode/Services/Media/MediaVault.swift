@@ -118,6 +118,8 @@ actor MediaVault {
         guard descriptor.byteCount > 0, descriptor.byteCount <= limit,
               (1...Self.maxPixelSide).contains(descriptor.pixelWidth), (1...Self.maxPixelSide).contains(descriptor.pixelHeight),
               descriptor.pixelWidth * descriptor.pixelHeight <= 80_000_000 else { throw VaultError.tooLarge }
+        // A resend after a reconnect continues the partial file instead of starting over.
+        if let existing = incoming[descriptor.assetID], existing.descriptor == descriptor { return true }
         if let existing = incoming.removeValue(forKey: descriptor.assetID) {
             try? existing.handle.close()
             try? FileManager.default.removeItem(at: existing.tempURL)
@@ -140,6 +142,12 @@ actor MediaVault {
     /// Append a chunk; returns the committed URL when the asset is complete and verified.
     func appendIncoming(_ asset: AssetID, offset: UInt64, data: Data) throws -> (MediaDescriptor, URL)? {
         guard var entry = incoming[asset] else { throw VaultError.unknownAsset }
+        // The sender restarted from the beginning: discard what we had.
+        if offset == 0, entry.received > 0 {
+            try entry.handle.truncate(atOffset: 0)
+            entry.received = 0
+            entry.hasher = SHA256()
+        }
         guard offset == UInt64(entry.received) else { throw VaultError.outOfOrder }
         guard entry.received + data.count <= entry.descriptor.byteCount else { throw VaultError.sizeMismatch }
         try entry.handle.write(contentsOf: data)
@@ -164,6 +172,11 @@ actor MediaVault {
         }
         try FileManager.default.moveItem(at: entry.tempURL, to: final)
         return (entry.descriptor, final)
+    }
+
+    /// Bytes received so far for each unfinished transfer.
+    func incomingProgress() -> [TransferProgress] {
+        incoming.map { TransferProgress(assetID: $0.key, received: UInt64($0.value.received)) }.filter { $0.received > 0 }
     }
 
     func cancelIncoming(_ asset: AssetID) {

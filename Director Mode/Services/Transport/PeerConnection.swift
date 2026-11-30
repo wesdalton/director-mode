@@ -12,6 +12,10 @@ enum TransportParameters {
         let tcp = NWProtocolTCP.Options()
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 2
+        tcp.keepaliveInterval = 2
+        tcp.keepaliveCount = 6
+        // Let TCP ride out multi-second peer-to-peer Wi-Fi stalls instead of dropping quickly.
+        tcp.connectionDropTime = 20
         tcp.noDelay = true
         let tls = NWProtocolTLS.Options()
         let key = Secrets.hmac(Data(pskIdentity.utf8), key: psk)
@@ -59,6 +63,12 @@ final class PeerConnection: Sendable {
     }
 
     var lastReceived: Double { state.withLock { $0.lastReceived } }
+
+    /// The partner's address on the current path (used to dial it directly on reconnect).
+    var remoteHost: NWEndpoint.Host? {
+        if case .hostPort(let host, _)? = connection.currentPath?.remoteEndpoint { return host }
+        return nil
+    }
     var isClosed: Bool { state.withLock { $0.closed } }
 
     func start(handler: @escaping @Sendable (LinkEvent) -> Void) {
@@ -199,8 +209,9 @@ final class PeerConnection: Sendable {
     }
 
     /// Reliable chunked resource send with backpressure: each chunk waits for the previous one.
-    func sendResource(assetID: AssetID, data: Data) async -> Bool {
-        var offset = 0
+    /// `start` resumes a transfer the receiver already partly has.
+    func sendResource(assetID: AssetID, data: Data, from start: Int = 0) async -> Bool {
+        var offset = max(0, min(start, data.count))
         while offset < data.count {
             if isClosed { return false }
             let end = min(offset + WireProtocol.chunkSize, data.count)

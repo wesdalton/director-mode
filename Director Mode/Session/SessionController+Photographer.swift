@@ -130,8 +130,10 @@ extension SessionController {
                 // Broadcast in the same main-actor turn as the commit so no other event can slip in between.
                 broadcast([event])
                 guard case .shotCaptured(let committed) = event.event else { return }
+                // Only the review image goes now; the full original follows once the Subject keeps the shot,
+                // so the review arrives fast and deleted shots never cost a multi-megabyte transfer.
                 enqueueSend(committed.id, committed.review)
-                enqueueSend(committed.id, committed.original)
+                unacknowledged[committed.original.assetID] = (committed.id, committed.original)
                 if let image = await vault.image(review, session: session, maxPixel: 1440) { reviewImages[committed.id] = image }
                 pruneReviewImages()
             } catch let error as VaultError where error == .diskFull {
@@ -163,17 +165,18 @@ extension SessionController {
             guard let self, self.unacknowledged[descriptor.assetID] != nil else { return }
             // Each asset is sent at most once per connection; a resume starts a new generation.
             guard self.sentGeneration[descriptor.assetID] != generation, generation == self.linkGeneration else { return }
-            // A deleted shot's original isn't needed unless it is kept again (Undo → Keep resends it).
-            if descriptor.kind == .original, self.state.shot(shotID)?.decision == .deleted { return }
+            // Originals are only needed for kept shots (Keep after Undo sends it then).
+            if descriptor.kind == .original, self.state.shot(shotID)?.decision != .kept { return }
             guard let data = await self.vault.data(descriptor, session: session) else { return }
+            let start = Int(self.resumeOffsets.removeValue(forKey: descriptor.assetID) ?? 0)
             self.link.send(.mediaManifest(shotID: shotID, media: descriptor))
-            if await self.link.sendResource(assetID: descriptor.assetID, data: data) {
+            if await self.link.sendResource(assetID: descriptor.assetID, data: data, from: start < data.count ? start : 0) {
                 self.sentGeneration[descriptor.assetID] = generation
             }
         }
     }
 
-    /// Review derivatives first (current shot first), then kept/unreviewed originals; deleted originals wait.
+    /// Review derivatives first (current shot first), then kept originals; other originals aren't sent.
     func resendUnacknowledged() {
         let current = state.currentShot?.id
         func rank(_ item: (ShotID, MediaDescriptor)) -> Int {
@@ -191,6 +194,7 @@ extension SessionController {
         nackCounts[asset] = count
         guard count <= 3 else { return }
         sentGeneration[asset] = nil
+        resumeOffsets[asset] = nil
         enqueueSend(shotID, descriptor)
     }
 

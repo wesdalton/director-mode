@@ -35,6 +35,8 @@ final class PSKListener {
     private var pending: [PeerConnection] = []
     private var nextEpoch: UInt64 = 1
     var onEvent: ((Event) -> Void)?
+    /// The port the listener is bound to once ready.
+    var port: UInt16? { listener?.port?.rawValue }
 
     init(serviceName: String, psk: Data) {
         self.serviceName = serviceName
@@ -115,8 +117,13 @@ final class PSKListener {
 /// Joining side: resolve the Bonjour service, authenticate with TLS-PSK, exchange hello/welcome.
 enum PSKConnector {
     static func connect(serviceName: String, psk: Data, hello: Hello, epoch: UInt64 = 1, timeout: Duration = .seconds(10)) async throws -> (PeerConnection, ControlMessage) {
-        try Task.checkCancellation()
         let endpoint = NWEndpoint.service(name: serviceName, type: WireProtocol.bonjourType, domain: "local.", interface: nil)
+        return try await connect(endpoint: endpoint, psk: psk, hello: hello, epoch: epoch, timeout: timeout)
+    }
+
+    /// Same handshake against a known address (no Bonjour lookup).
+    static func connect(endpoint: NWEndpoint, psk: Data, hello: Hello, epoch: UInt64 = 1, timeout: Duration = .seconds(10)) async throws -> (PeerConnection, ControlMessage) {
+        try Task.checkCancellation()
         let connection = NWConnection(to: endpoint, using: TransportParameters.make(psk: psk))
         // The server proved the PSK during TLS, so the client side needs no handshake-only limits.
         let peer = PeerConnection(connection: connection, epoch: epoch, handshakeOnly: false)

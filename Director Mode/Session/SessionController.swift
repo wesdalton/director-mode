@@ -129,6 +129,9 @@ final class SessionController: Identifiable {
     @ObservationIgnored var pendingReceipts: [BatchID: [ExportReceipt]] = [:]
     @ObservationIgnored var zoomInFlight = false
     @ObservationIgnored var sentGeneration: [AssetID: Int] = [:]
+    /// Photographer: where to resume each unfinished transfer, as reported by the Subject.
+    @ObservationIgnored var resumeOffsets: [AssetID: UInt64] = [:]
+    @ObservationIgnored var resendAfterReconnectPending = false
     @ObservationIgnored var pendingTimeout: Task<Void, Never>?
     @ObservationIgnored var toastTask: Task<Void, Never>?
     @ObservationIgnored var watchdog: Task<Void, Never>?
@@ -266,6 +269,15 @@ final class SessionController: Identifiable {
             handleReceipt(asset, sha: sha)
         case .mediaNack(let asset):
             handleNack(asset)
+        case .transferProgress(let progress):
+            guard localRole == .photographer else { return }
+            for p in progress where unacknowledged[p.assetID] != nil { resumeOffsets[p.assetID] = p.received }
+            if resendAfterReconnectPending {
+                resendAfterReconnectPending = false
+                resendUnacknowledged()
+            }
+        case .resumeHint:
+            break
         case .exportRequest(let request):
             // Only the partner may ask, only for this phone, only for kept photos with matching hashes.
             guard request.sessionID == state.sessionID, request.initiator == partner.peerID,
@@ -641,6 +653,12 @@ final class SessionController: Identifiable {
         if foreground { link.send(.resumed) }
         resendPendingExportRequests()
         if localRole == .subject {
+            // Tell the Photographer how far each unfinished photo got, so it continues instead of restarting.
+            let vault = self.vault, link = self.link
+            Task {
+                let progress = await vault.incomingProgress()
+                link.send(.transferProgress(progress))
+            }
             lastReplayRequest = nil
             requestReplay()
             if pending != nil { retryPending() }
@@ -648,7 +666,15 @@ final class SessionController: Identifiable {
             link.send(.snapshot(authority.snapshot(now: Date())))
             linkGeneration += 1
             nackCounts = [:]
-            resendUnacknowledged()
+            resumeOffsets = [:]
+            // Wait briefly for the Subject's transfer progress; resend from scratch if it doesn't come.
+            resendAfterReconnectPending = true
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let self, self.resendAfterReconnectPending else { return }
+                self.resendAfterReconnectPending = false
+                self.resendUnacknowledged()
+            }
             camera?.newMediaEpoch()
             guidanceState = GuidanceReducer.State()
         }

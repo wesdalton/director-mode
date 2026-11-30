@@ -14,6 +14,11 @@ enum WireProtocol {
     static let maxHandshakeBytes = 4 * 1024
 }
 
+struct TransferProgress: Codable, Sendable, Equatable {
+    var assetID: AssetID
+    var received: UInt64
+}
+
 struct Capabilities: Codable, Sendable, Equatable {
     var previewCodec = "jpeg"
     var maxOriginalBytes = WireProtocol.maxOriginalBytes
@@ -80,6 +85,10 @@ enum ControlMessage: Codable, Sendable, Equatable {
     case durableReceipt(assetID: AssetID, sha256: String)
     /// The receiver couldn't commit this asset; the sender should resend it.
     case mediaNack(assetID: AssetID)
+    /// Host → joiner: the port of the host's resume listener, so a reconnect can dial it directly.
+    case resumeHint(port: UInt16)
+    /// Receiver → sender after a reconnect: bytes already received per unfinished asset.
+    case transferProgress([TransferProgress])
     case exportRequest(ExportRequest)
     case exportConsent(batchID: BatchID, accepted: Bool)
     case exportReceipt(ExportReceipt)

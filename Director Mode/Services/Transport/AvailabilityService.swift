@@ -131,7 +131,7 @@ final class OfflineLink: SessionLink {
     var onEvent: ((SessionLinkEvent) -> Void)?
     nonisolated let previewSink: @Sendable (PreviewHeader, Data) -> Void = { _, _ in }
     func send(_ message: ControlMessage) {}
-    func sendResource(assetID: AssetID, data: Data) async -> Bool { false }
+    func sendResource(assetID: AssetID, data: Data, from offset: Int) async -> Bool { false }
     func pause() {}
     func resume() {}
     func close() {}

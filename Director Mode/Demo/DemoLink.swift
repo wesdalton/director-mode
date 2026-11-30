@@ -42,8 +42,8 @@ final class DemoLink: SessionLink {
         }
     }
 
-    func sendResource(assetID: AssetID, data: Data) async -> Bool {
-        var offset = 0
+    func sendResource(assetID: AssetID, data: Data, from start: Int) async -> Bool {
+        var offset = max(0, min(start, data.count))
         while offset < data.count {
             let end = min(offset + WireProtocol.chunkSize, data.count)
             let chunk = data.subdata(in: offset..<end)
@@ -73,7 +73,7 @@ final class DemoNullLink: SessionLink {
     var onEvent: ((SessionLinkEvent) -> Void)?
     nonisolated let previewSink: @Sendable (PreviewHeader, Data) -> Void = { _, _ in }
     func send(_ message: ControlMessage) {}
-    func sendResource(assetID: AssetID, data: Data) async -> Bool { true }
+    func sendResource(assetID: AssetID, data: Data, from offset: Int) async -> Bool { true }
     func pause() {}
     func resume() {}
     func close() {}

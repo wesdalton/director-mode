@@ -43,6 +43,15 @@ struct ProtocolTests {
         #expect(cid == id && off == 0x0102_0304_0506 && bytes == Data([9, 8]))
     }
 
+    @Test("Reconnect messages round trip (resume port, transfer progress)")
+    func reconnectMessages() throws {
+        let progress = [TransferProgress(assetID: AssetID(), received: 196_608)]
+        for message in [ControlMessage.resumeHint(port: 52_011), .transferProgress(progress)] {
+            let decoded = try FrameCodec.decodeControl(try FrameCodec.encodeControl(ControlEnvelope(connectionEpoch: 2, message: message)).dropFirst(5))
+            #expect(decoded.message == message)
+        }
+    }
+
     @Test("Session messages encode with strong IDs and survive JSON")
     func sessionMessages() throws {
         let state = DemoScenario.completedJourney()

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 
 enum SessionLinkEvent {
@@ -16,7 +17,7 @@ protocol SessionLink: AnyObject {
     /// Callable from the camera video queue.
     nonisolated var previewSink: @Sendable (PreviewHeader, Data) -> Void { get }
     func send(_ message: ControlMessage)
-    func sendResource(assetID: AssetID, data: Data) async -> Bool
+    func sendResource(assetID: AssetID, data: Data, from offset: Int) async -> Bool
     func pause()
     func resume()
     func close()
@@ -48,6 +49,14 @@ final class LiveSessionLink: SessionLink {
     private var reconnectGeneration = 0
     private var epoch: UInt64 = 1
     private var droppedAt: Date?
+    /// The partner's address and resume port, learned while connected; a reconnect dials these first.
+    private var partnerHost: NWEndpoint.Host?
+    private var partnerResumePort: UInt16?
+    private var reportedSlow = false
+    /// No bytes for this long: tell the UI the link is slow, but keep it.
+    static let slowAfter: Double = 3
+    /// No bytes for this long: give up on this connection and reconnect.
+    static let dropAfter: Double = 15
     var lastSequenceProvider: () -> UInt64 = { 0 }
 
     init(connection: PeerConnection, isHost: Bool, serviceName: String, resumeKey: Data, sessionID: SessionID,
@@ -78,6 +87,9 @@ final class LiveSessionLink: SessionLink {
         }
         // Re-announce our own pause state on every new connection.
         if paused { connection.send(.paused) }
+        if let host = connection.remoteHost { partnerHost = host }
+        if isHost, let port = resumeListener?.port { connection.send(.resumeHint(port: port)) }
+        reportedSlow = false
         if connection.isClosed { connectionDropped() }
     }
 
@@ -94,6 +106,8 @@ final class LiveSessionLink: SessionLink {
             case .resumed:
                 remotePaused = false
                 onEvent?(.control(.resumed))
+            case .resumeHint(let port):
+                partnerResumePort = port
             case .leave:
                 remoteLeft = true
                 reconnectTask?.cancel()
@@ -119,8 +133,18 @@ final class LiveSessionLink: SessionLink {
                     continue
                 }
                 connection.send(.ping(sent: ProcessInfo.processInfo.systemUptime))
-                if ProcessInfo.processInfo.systemUptime - connection.lastReceived > 3, !self.paused, !self.remotePaused {
+                guard !self.paused, !self.remotePaused else { continue }
+                // Peer-to-peer Wi-Fi often stalls for a few seconds, especially while a photo is moving.
+                // Report "slow" early, but only drop a connection that stays silent much longer.
+                let silent = ProcessInfo.processInfo.systemUptime - connection.lastReceived
+                if silent > Self.dropAfter {
                     connection.cancel()
+                } else if silent > Self.slowAfter, !self.reportedSlow {
+                    self.reportedSlow = true
+                    self.onEvent?(.quality(.slow))
+                } else if silent <= 1.5, self.reportedSlow {
+                    self.reportedSlow = false
+                    self.onEvent?(.quality(.connected))
                 }
             }
         }
@@ -150,6 +174,10 @@ final class LiveSessionLink: SessionLink {
         let listener = PSKListener(serviceName: serviceName, psk: resumeKey)
         listener.onEvent = { [weak self] event in
             guard let self else { return }
+            if case .ready = event, let port = self.resumeListener?.port {
+                self.slot.current?.send(.resumeHint(port: port))
+                return
+            }
             if case .failed = event {
                 // iOS can reclaim a suspended app's listener; re-register so the joiner can come back.
                 self.restartResumeListener(after: .seconds(1))
@@ -203,7 +231,7 @@ final class LiveSessionLink: SessionLink {
         reconnectGeneration += 1
         let generation = reconnectGeneration
         reconnectTask = Task { [weak self] in
-            let delays: [Double] = [0.5, 1, 2, 4, 8]
+            let delays: [Double] = [0.3, 0.5, 1, 2, 3]
             var attempt = 0
             while !Task.isCancelled {
                 guard let self, !self.closed else { return }
@@ -213,8 +241,7 @@ final class LiveSessionLink: SessionLink {
                                   purpose: .resume(lastSequence: self.lastSequenceProvider()), capabilities: Capabilities())
                 self.epoch += 1
                 do {
-                    let (peer, reply) = try await PSKConnector.connect(serviceName: self.serviceName, psk: self.resumeKey, hello: hello,
-                                                                       epoch: self.epoch, timeout: .seconds(6))
+                    let (peer, reply) = try await self.dialPartner(hello: hello)
                     // The link may have closed, or a newer attempt replaced this one, while we waited.
                     guard !Task.isCancelled, !self.closed, generation == self.reconnectGeneration, self.slot.current == nil else {
                         peer.cancel()
@@ -238,11 +265,23 @@ final class LiveSessionLink: SessionLink {
         }
     }
 
+    /// Dial the partner's last known address first (fast, no Bonjour lookup); fall back to Bonjour.
+    private func dialPartner(hello: Hello) async throws -> (PeerConnection, ControlMessage) {
+        if let host = partnerHost, let rawPort = partnerResumePort, let port = NWEndpoint.Port(rawValue: rawPort) {
+            if let direct = try? await PSKConnector.connect(endpoint: .hostPort(host: host, port: port), psk: resumeKey,
+                                                            hello: hello, epoch: epoch, timeout: .seconds(3)) {
+                return direct
+            }
+            try Task.checkCancellation()
+        }
+        return try await PSKConnector.connect(serviceName: serviceName, psk: resumeKey, hello: hello, epoch: epoch, timeout: .seconds(6))
+    }
+
     func send(_ message: ControlMessage) { slot.current?.send(message) }
 
-    func sendResource(assetID: AssetID, data: Data) async -> Bool {
+    func sendResource(assetID: AssetID, data: Data, from offset: Int) async -> Bool {
         guard let connection = slot.current else { return false }
-        return await connection.sendResource(assetID: assetID, data: data)
+        return await connection.sendResource(assetID: assetID, data: data, from: offset)
     }
 
     func pause() {
