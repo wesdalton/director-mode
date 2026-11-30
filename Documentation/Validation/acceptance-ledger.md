@@ -1,5 +1,8 @@
 # Acceptance ledger (§18.2)
 
+> Snapshot from the first build (2026-11-23). Later fixes are recorded in [`review-2026-11-29.md`](review-2026-11-29.md)
+> and the git history; the test suite has since grown to 60 tests.
+
 Build: Xcode 27.0 (27A266a), Swift 6.4, iOS 27.0 simulator (iPhone 17) on Apple-silicon macOS 27, 2026-11-23.
 Evidence levels: **Unit** = `swift test` (41 tests, all pass) · **Sim** = observed in simulator screenshots ·
 **2-Sim** = `Scripts/two-sim-smoke.sh` (two simulators, live TLS-PSK transport, synthetic camera, QR URL injected
